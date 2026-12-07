@@ -1,0 +1,155 @@
+"""The menu of the plugin: add S-100 datasets, choose the catalogues, set the display."""
+import os
+
+from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProject, QgsSettings
+from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QAction, QActionGroup
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMenu
+
+from . import catalogues
+from .bridge import MODES, PALETTES, BridgeError
+from .layer import LOG, S100Layer, S100LayerType
+
+MENU = "&OpenS100"
+SETTING_ROOT = "opens100/catalogueRoot"
+SETTING_LAST = "opens100/lastDirectory"
+FILTER = "S-100 datasets (*.000 *.gml *.h5 *.hdf5);;All files (*)"
+
+
+class OpenS100Plugin:
+    def __init__(self, iface):
+        self.iface = iface
+        self.layer_type = None
+        self.actions = []
+        self.menus = []
+
+    # QGIS.
+
+    def initGui(self):
+        self.layer_type = S100LayerType()
+        QgsApplication.pluginLayerRegistry().addPluginLayerType(self.layer_type)
+
+        window = self.iface.mainWindow()
+        add = QAction("Add S-100 dataset...", window)
+        add.triggered.connect(self.add_datasets)
+        root = QAction("Catalogue folder...", window)
+        root.triggered.connect(self.choose_catalogue_root)
+        self.actions = [add, root]
+        for action in self.actions:
+            self.iface.addPluginToMenu(MENU, action)
+        self.iface.addToolBarIcon(add)
+
+        self._add_choice_menu("Palette", "palette", PALETTES)
+        self._add_choice_menu("Display mode", "mode", MODES)
+        text = QAction("Texts", window)
+        text.setCheckable(True)
+        text.setChecked(True)
+        text.toggled.connect(lambda on: self.set_display("text", on))
+        self.actions.append(text)
+        self.iface.addPluginToMenu(MENU, text)
+
+    def unload(self):
+        for action in self.actions:
+            self.iface.removePluginMenu(MENU, action)
+        if self.actions:
+            self.iface.removeToolBarIcon(self.actions[0])
+        self.actions = []
+        self.menus = []
+        if self.layer_type is not None:
+            QgsApplication.pluginLayerRegistry().removePluginLayerType(S100Layer.LAYER_TYPE)
+            self.layer_type = None
+
+    # The menu.
+
+    def _add_choice_menu(self, title, setting, choices):
+        window = self.iface.mainWindow()
+        menu = QMenu(title, window)
+        group = QActionGroup(menu)
+        for index, choice in enumerate(choices):
+            action = QAction(choice, menu)
+            action.setCheckable(True)
+            action.setChecked(choice == ("all" if setting == "mode" else choices[0]))
+            action.triggered.connect(lambda checked, value=choice: self.set_display(setting, value))
+            group.addAction(action)
+            menu.addAction(action)
+        self.menus.append((menu, group))
+        self.actions.append(menu.menuAction())
+        self.iface.addPluginToMenu(MENU, menu.menuAction())
+
+    def layers(self):
+        return [layer for layer in QgsProject.instance().mapLayers().values() if isinstance(layer, S100Layer)]
+
+    def set_display(self, name, value):
+        """A display setting of every S-100 layer of the project."""
+        for layer in self.layers():
+            try:
+                layer.set_display(name, value)
+            except BridgeError as error:
+                self._warn(str(error))
+
+    def catalogue_root(self, ask=True):
+        root = QgsSettings().value(SETTING_ROOT, "", type=str)
+        if catalogues.is_catalogue_root(root) or not ask:
+            return root
+        return self.choose_catalogue_root()
+
+    def choose_catalogue_root(self):
+        """The directory with FC/ and PC/ (the ProgramData of OpenS100)."""
+        before = QgsSettings().value(SETTING_ROOT, "", type=str)
+        root = QFileDialog.getExistingDirectory(
+            self.iface.mainWindow(), "Folder of the catalogues (it has FC and PC, as OpenS100's ProgramData)", before)
+        if not root:
+            return ""
+        if not catalogues.is_catalogue_root(root):
+            self._warn("%s has no FC and PC folders" % root)
+            return ""
+        QgsSettings().setValue(SETTING_ROOT, root)
+        return root
+
+    def add_datasets(self):
+        settings = QgsSettings()
+        paths, _ = QFileDialog.getOpenFileNames(
+            self.iface.mainWindow(), "Add S-100 dataset", settings.value(SETTING_LAST, "", type=str), FILTER)
+        if not paths:
+            return
+        settings.setValue(SETTING_LAST, os.path.dirname(paths[0]))
+        root = self.catalogue_root()
+        if not root:
+            return
+
+        added = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for path in paths:
+                layer = self.make_layer(path, root)
+                if layer is not None:
+                    QgsProject.instance().addMapLayer(layer)
+                    added.append(layer)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if added and len(self.layers()) == len(added):
+            self.iface.setActiveLayer(added[0])
+            self.iface.zoomToActiveLayer()
+
+    def make_layer(self, path, root):
+        """The layer of a dataset, or None (with a message) when it cannot be opened."""
+        name = os.path.basename(path)
+        product = catalogues.product_of(path)
+        if product is None:
+            self._warn("%s: cannot tell which product it is of (its name does not begin with the number)" % name)
+            return None
+        pair = catalogues.catalogues_of(root, product)
+        if pair is None:
+            self._warn("%s: there are no catalogues of S-%s in %s" % (name, product, root))
+            return None
+        layer = S100Layer(os.path.splitext(name)[0])
+        try:
+            layer.open(path, pair[0], pair[1])
+        except BridgeError as error:
+            self._warn("%s: %s" % (name, error))
+            return None
+        return layer
+
+    def _warn(self, message):
+        QgsMessageLog.logMessage(message, LOG, Qgis.MessageLevel.Warning)
+        self.iface.messageBar().pushMessage("OpenS100", message, level=Qgis.MessageLevel.Warning)

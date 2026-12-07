@@ -1,0 +1,231 @@
+"""An S-100 dataset as a QGIS layer, drawn by OpenS100 with the catalogues of its product.
+
+The layer is in EPSG:3857, the Mercator OpenS100 draws in. In a project of that CRS the picture
+is drawn for exactly the range and the pixels of the map; in a project of another CRS the picture
+is drawn for the range that holds the map and laid over it, which is right only where the two
+projections differ little over the map.
+"""
+import os
+
+from qgis.core import (
+    Qgis,
+    QgsCoordinateReferenceSystem,
+    QgsMapLayerRenderer,
+    QgsMessageLog,
+    QgsPluginLayer,
+    QgsPluginLayerType,
+    QgsPointXY,
+    QgsRectangle,
+)
+from qgis.PyQt.QtCore import QRectF
+from qgis.PyQt.QtGui import QImage
+
+from .bridge import MODES, PALETTES, BridgeError, View
+
+LOG = "OpenS100"
+
+# The display settings a layer keeps in the project, and what they are when it is new.
+DISPLAY_DEFAULTS = {
+    "palette": "Day",
+    "mode": "all",
+    "text": "true",
+    "applyScaleMin": "true",
+}
+
+
+class S100LayerRenderer(QgsMapLayerRenderer):
+    """Draws one frame of a layer. Made on the main thread, run on a thread of the map job."""
+
+    def __init__(self, layer, context):
+        super().__init__(layer.id(), context)
+        # The view is kept by the renderer: the layer may be gone before the frame is drawn.
+        self._view = layer.view()
+        self._opacity = layer.opacity()
+
+    def render(self):
+        if self._view is None:
+            return True
+        context = self.renderContext()
+        painter = context.painter()
+        to_pixel = context.mapToPixel()
+        transform = context.coordinateTransform()
+        ratio = context.devicePixelRatio() if hasattr(context, "devicePixelRatio") else 1.0
+        dots_per_inch = context.scaleFactor() * 25.4 * ratio
+
+        if transform.isShortCircuited() and to_pixel.mapRotation() == 0:
+            # The map is in the CRS of the layer: the picture is the map, pixel for pixel.
+            extent = context.mapExtent()
+        else:
+            # The range of the layer's CRS that holds the map.
+            extent = context.extent()
+        if extent.isEmpty() or not extent.isFinite():
+            return True
+
+        # Where the range is on the device.
+        corners = []
+        for x, y in ((extent.xMinimum(), extent.yMaximum()), (extent.xMaximum(), extent.yMinimum())):
+            point = QgsPointXY(x, y)
+            if not transform.isShortCircuited():
+                point = transform.transform(point)
+            corners.append(to_pixel.transform(point))
+        target = QRectF(corners[0].x(), corners[0].y(), corners[1].x() - corners[0].x(), corners[1].y() - corners[0].y()).normalized()
+        if target.width() < 1 or target.height() < 1:
+            return True
+
+        width = max(1, min(16384, int(round(target.width() * ratio))))
+        # The pixels of the picture are square in the CRS of the layer.
+        height = max(1, min(16384, int(round(width * extent.height() / extent.width()))))
+
+        image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+        if image.isNull():
+            return False
+        if context.renderingStopped():
+            return True
+        try:
+            self._view.render_into(int(image.bits()), image.bytesPerLine(),
+                                   (extent.xMinimum(), extent.yMinimum(), extent.xMaximum(), extent.yMaximum()),
+                                   width, height, dots_per_inch)
+        except BridgeError as error:
+            QgsMessageLog.logMessage(str(error), LOG, Qgis.MessageLevel.Warning)
+            return False
+        if context.renderingStopped():
+            return True
+
+        painter.save()
+        painter.setOpacity(self._opacity)
+        painter.drawImage(target, image)
+        painter.restore()
+        return True
+
+
+class S100Layer(QgsPluginLayer):
+    LAYER_TYPE = "opens100"
+
+    def __init__(self, name="S-100"):
+        super().__init__(S100Layer.LAYER_TYPE, name)
+        self.setCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
+        self._view = None
+        self._dataset = ""
+        self._features = ""
+        self._portrayal = ""
+        self._display = dict(DISPLAY_DEFAULTS)
+        self._context = {}
+        self.setValid(False)
+
+    # What the layer shows.
+
+    def open(self, dataset, feature_catalogue, portrayal_catalogue):
+        """Opens the dataset with the catalogues of its product. Raises BridgeError."""
+        view = View()
+        view.add_catalogue(feature_catalogue, portrayal_catalogue)
+        for name, value in self._display.items():
+            view.set_display(name, value)
+        for name, value in self._context.items():
+            try:
+                view.set_context(name, value)
+            except BridgeError:
+                pass   # a parameter of another version of the catalogue
+        view.add_dataset(dataset)
+        xmin, ymin, xmax, ymax = view.extent()
+
+        self._view = view
+        self._dataset = dataset
+        self._features = feature_catalogue
+        self._portrayal = portrayal_catalogue
+        self.setExtent(QgsRectangle(xmin, ymin, xmax, ymax))
+        self.setValid(True)
+
+    def view(self):
+        return self._view
+
+    def dataset(self):
+        return self._dataset
+
+    def display(self, name):
+        return self._display.get(name)
+
+    def set_display(self, name, value):
+        """A display setting of bridge.View.set_display; the layer is drawn again."""
+        value = "true" if value is True else "false" if value is False else str(value)
+        if self._view is not None:
+            self._view.set_display(name, value)
+        self._display[name] = value
+        self.triggerRepaint()
+
+    def context_parameters(self):
+        return self._view.context() if self._view is not None else {}
+
+    def set_context(self, name, value):
+        """A context parameter of the portrayal catalogue; the rules run again."""
+        if self._view is not None:
+            self._view.set_context(name, value)
+            self._view.portray()
+        self._context[name] = str(value)
+        self.triggerRepaint()
+
+    # QgsMapLayer.
+
+    def createMapRenderer(self, context):
+        return S100LayerRenderer(self, context)
+
+    def setTransformContext(self, context):
+        pass
+
+    def clone(self):
+        layer = S100Layer(self.name())
+        layer._display = dict(self._display)
+        layer._context = dict(self._context)
+        if self._dataset:
+            try:
+                layer.open(self._dataset, self._features, self._portrayal)
+            except BridgeError as error:
+                QgsMessageLog.logMessage(str(error), LOG, Qgis.MessageLevel.Warning)
+        return layer
+
+    def writeXml(self, node, document, context):
+        element = node.toElement()
+        element.setAttribute("type", "plugin")
+        element.setAttribute("name", S100Layer.LAYER_TYPE)
+        element.setAttribute("dataset", context.pathResolver().writePath(self._dataset))
+        element.setAttribute("featureCatalogue", context.pathResolver().writePath(self._features))
+        element.setAttribute("portrayalCatalogue", context.pathResolver().writePath(self._portrayal))
+        for name, value in self._display.items():
+            element.setAttribute("display-" + name, value)
+        for name, value in self._context.items():
+            element.setAttribute("context-" + name, value)
+        return True
+
+    def readXml(self, node, context):
+        element = node.toElement()
+        attributes = element.attributes()
+        for i in range(attributes.count()):
+            attribute = attributes.item(i).toAttr()
+            if attribute.name().startswith("display-"):
+                self._display[attribute.name()[len("display-"):]] = attribute.value()
+            elif attribute.name().startswith("context-"):
+                self._context[attribute.name()[len("context-"):]] = attribute.value()
+        dataset = context.pathResolver().readPath(element.attribute("dataset"))
+        features = context.pathResolver().readPath(element.attribute("featureCatalogue"))
+        portrayal = context.pathResolver().readPath(element.attribute("portrayalCatalogue"))
+        try:
+            self.open(dataset, features, portrayal)
+        except BridgeError as error:
+            QgsMessageLog.logMessage("%s: %s" % (os.path.basename(dataset), error), LOG, Qgis.MessageLevel.Warning)
+            self.setValid(False)
+        return True
+
+
+class S100LayerType(QgsPluginLayerType):
+    """Makes the layers of a project that is read."""
+
+    def __init__(self):
+        super().__init__(S100Layer.LAYER_TYPE)
+
+    def createLayer(self, uri=None):
+        return S100Layer()
+
+    def showLayerProperties(self, layer):
+        return False
+
+
+__all__ = ["S100Layer", "S100LayerType", "S100LayerRenderer", "PALETTES", "MODES"]
