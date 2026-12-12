@@ -19,7 +19,7 @@ import traceback
 
 import qgis.utils
 from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsProject
-from qgis.PyQt.QtCore import QTimer
+from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtWidgets import QApplication, QFileDialog
 from qgis.utils import iface
 
@@ -177,6 +177,11 @@ def run():
         menu_action("OpenS100", title, "As the dataset says").trigger()
         settle()
     check("the layer is in the layer tree", QgsProject.instance().layerTreeRoot().findLayer(layer.id()) is not None)
+    model = iface.layerTreeView().layerTreeModel()
+    index = model.node2index(QgsProject.instance().layerTreeRoot().findLayer(layer.id()))
+    icon = model.data(index, Qt.ItemDataRole.DecorationRole)
+    check("the layer has an icon in the layer tree", icon is not None and not icon.isNull())
+    iface.layerTreeView().grab().save(os.path.join(OUT, "1-layer-tree.png"))
     properties(layer)
     check("the map shows the chart", colours > 8, "%d colours" % colours)
 

@@ -3,12 +3,12 @@ import os
 
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProject, QgsSettings
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtGui import QAction, QActionGroup
+from qgis.PyQt.QtGui import QAction, QActionGroup, QIcon
 from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMenu
 
 from . import catalogues
 from .bridge import MODES, PALETTES, BridgeError
-from .layer import LOG, S100Layer, S100LayerType
+from .layer import ICON, LOG, S100Layer, S100LayerType
 
 MENU = "&OpenS100"
 SETTING_ROOT = "opens100/catalogueRoot"
@@ -31,7 +31,7 @@ class OpenS100Plugin:
         QgsApplication.pluginLayerRegistry().addPluginLayerType(self.layer_type)
 
         window = self.iface.mainWindow()
-        add = QAction("Add S-100 dataset...", window)
+        add = QAction(QIcon(ICON), "Add S-100 dataset...", window)
         add.triggered.connect(self.add_datasets)
         root = QAction("Catalogue folder...", window)
         root.triggered.connect(self.choose_catalogue_root)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A piece of a chart: deep and shallow water, land, a light. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="sheet"><rect x="4" y="4" width="56" height="56" rx="8"/></clipPath>
+  </defs>
+  <g clip-path="url(#sheet)">
+    <rect x="4" y="4" width="56" height="56" fill="#c9edfd"/>
+    <path d="M4 26 C18 22 26 34 36 40 C46 46 54 44 60 50 L60 60 L4 60 Z" fill="#73b6ef"/>
+    <path d="M4 42 C14 40 20 46 26 52 C30 56 34 58 36 60 L4 60 Z" fill="#c8b879" stroke="#6b5a2a" stroke-width="2"/>
+    <path d="M4 26 C18 22 26 34 36 40 C46 46 54 44 60 50" fill="none" stroke="#4d7a9c" stroke-width="2"/>
+    <circle cx="42" cy="22" r="4" fill="#1a1a1a"/>
+    <path d="M42 22 L56 8 L60 16 Z" fill="#c545c3"/>
+  </g>
+  <rect x="4" y="4" width="56" height="56" rx="8" fill="none" stroke="#35556b" stroke-width="3"/>
+</svg>

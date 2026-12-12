@@ -10,20 +10,24 @@ import os
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
+    QgsMapLayerLegend,
     QgsMapLayerRenderer,
     QgsMessageLog,
     QgsPluginLayer,
     QgsPluginLayerType,
     QgsPointXY,
     QgsRectangle,
+    QgsSimpleLegendNode,
 )
-from qgis.PyQt.QtCore import QRectF
-from qgis.PyQt.QtGui import QImage
+from qgis.PyQt import sip
+from qgis.PyQt.QtCore import QRectF, QSize, Qt
+from qgis.PyQt.QtGui import QIcon, QImage
 
 from . import catalogues
 from .bridge import MODES, PALETTES, BridgeError, View
 
 LOG = "OpenS100"
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.svg")
 
 # The display settings a layer keeps in the project, and what they are when it is new.
 DISPLAY_DEFAULTS = {
@@ -99,6 +103,38 @@ class S100LayerRenderer(QgsMapLayerRenderer):
         return True
 
 
+class S100LegendEntry(QgsSimpleLegendNode):
+    """The one entry of the legend of a layer: the icon."""
+
+    def data(self, role):
+        if role == Qt.ItemDataRole.DecorationRole:
+            # The layer tree takes the picture of an entry shown in the place of the icon of
+            # the layer as a pixmap; an icon is not shown.
+            return QIcon(ICON).pixmap(QSize(16, 16))
+        return super().data(role)
+
+
+class S100LayerLegend(QgsMapLayerLegend):
+    """The picture next to the name of the layer in the layer tree.
+
+    A plugin layer has no legend of its own, and so no icon. One entry with no label is shown
+    by QGIS in the place of the icon of the layer.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._entries = []
+
+    def createLayerTreeModelLegendNodes(self, node):
+        entry = S100LegendEntry(node, "")
+        entry.setEmbeddedInParent(True)
+        # The layer tree owns the entry and deletes it. The Python object is kept as long as
+        # that has not happened: without it QGIS would call an entry that is gone.
+        sip.transferto(entry, None)
+        self._entries = [kept for kept in self._entries if not sip.isdeleted(kept)] + [entry]
+        return [entry]
+
+
 class S100Layer(QgsPluginLayer):
     LAYER_TYPE = "opens100"
 
@@ -110,6 +146,7 @@ class S100Layer(QgsPluginLayer):
         self._catalogue = None
         self._display = dict(DISPLAY_DEFAULTS)
         self._context = {}
+        self.setLegend(S100LayerLegend())
         self.setValid(False)
 
     # What the layer shows.
