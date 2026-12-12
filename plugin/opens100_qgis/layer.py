@@ -248,7 +248,12 @@ class S100LayerType(QgsPluginLayerType):
         return S100Layer()
 
     def showLayerProperties(self, layer):
-        return False
+        from qgis.utils import iface
+
+        from .properties import S100LayerProperties
+        dialog = S100LayerProperties(layer, iface.mainWindow() if iface is not None else None)
+        dialog.exec()
+        return True
 
 
 __all__ = ["S100Layer", "S100LayerType", "S100LayerRenderer", "PALETTES", "MODES"]
