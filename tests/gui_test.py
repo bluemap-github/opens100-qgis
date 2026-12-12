@@ -1,0 +1,252 @@
+"""The plugin in the QGIS window: the menu, adding a dataset, zooming, the palette, a project.
+
+It is run by QGIS itself (--code), with the plugin directory in QGIS_PLUGINPATH:
+
+    $env:QGIS_PLUGINPATH = "<repository>\\plugin"
+    $env:OPENS100_GUI_ROOT = "<OpenS100>\\ProgramData"
+    $env:OPENS100_GUI_DATASET = "<OpenS100>\\SampleData\\101KR005X01NE.000"
+    $env:OPENS100_GUI_OUT = "tests\\out\\gui"
+    & "C:\\Program Files\\QGIS 4.0.0\\bin\\qgis.bat" --nologo --noversioncheck --profiles-path <an empty directory> --code tests\\gui_test.py
+
+The file dialogs are answered by the test; everything else is the code the menu runs. It writes
+pictures of the window and log.txt into OPENS100_GUI_OUT, then closes QGIS. The last line of the
+log is "PASSED" or "FAILED".
+"""
+import os
+import sys
+import time
+import traceback
+
+import qgis.utils
+from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsProject
+from qgis.PyQt.QtCore import QTimer
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog
+from qgis.utils import iface
+
+sys.path.insert(0, os.environ["QGIS_PLUGINPATH"])
+from opens100_qgis import catalogues  # noqa: E402
+
+ROOT = os.environ["OPENS100_GUI_ROOT"]
+DATASET = os.environ["OPENS100_GUI_DATASET"]
+OUT = os.path.abspath(os.environ["OPENS100_GUI_OUT"])
+NAME = "opens100_qgis"
+
+os.makedirs(OUT, exist_ok=True)
+log_file = open(os.path.join(OUT, "log.txt"), "w", encoding="utf-8")
+failures = []
+
+
+def log(text):
+    log_file.write(text + "\n")
+    log_file.flush()
+
+
+def check(what, passed, detail=""):
+    log("%s  %s%s" % ("ok  " if passed else "FAIL", what, (": " + str(detail)) if detail != "" else ""))
+    if not passed:
+        failures.append(what)
+
+
+def settle():
+    """Lets the window draw, and the map finish."""
+    canvas = iface.mapCanvas()
+    for _ in range(3):
+        QApplication.processEvents()
+        canvas.waitWhileRendering()
+    QApplication.processEvents()
+
+
+def picture(name):
+    settle()
+    iface.mainWindow().grab().save(os.path.join(OUT, name + ".png"))
+    image = iface.mapCanvas().grab().toImage()
+    colours = set()
+    for y in range(0, image.height(), 16):
+        for x in range(0, image.width(), 16):
+            colours.add(image.pixel(x, y))
+    return len(colours)
+
+
+def menu_action(*titles):
+    """The action of the plugin menu at a path of titles."""
+    actions = iface.pluginMenu().actions()
+    action = None
+    for title in titles:
+        action = next((a for a in actions if a.text().replace("&", "") == title), None)
+        if action is None:
+            return None
+        actions = action.menu().actions() if action.menu() is not None else []
+    return action
+
+
+def properties(layer):
+    """The properties of the layer: QGIS opens the dialog; a display setting and a context parameter."""
+    from opens100_qgis.properties import S100LayerProperties
+    seen = []
+
+    def close():
+        dialog = QApplication.activeModalWidget()
+        seen.append(type(dialog).__name__)
+        if dialog is not None:
+            dialog.grab().save(os.path.join(OUT, "1-properties.png"))
+            dialog.reject()
+
+    QTimer.singleShot(1500, close)
+    iface.showLayerProperties(layer)
+    check("QGIS opens the properties of the layer", seen == ["S100LayerProperties"], seen)
+
+    dialog = S100LayerProperties(layer, iface.mainWindow())
+    dialog.palette_box.setCurrentText("Dusk")
+    dialog.switches["text"].setChecked(False)
+    dialog.numbers["fontSize"].setValue(20)
+    dialog.opacity.setValue(80)
+    switch = next((name for name, (editor, _) in sorted(dialog.context.items()) if hasattr(editor, "isChecked")), None)
+    before = layer.context_parameters().get(switch) if switch else None
+    if switch:
+        dialog.context[switch][0].setChecked(before != "true")
+    check("the properties are applied", dialog.apply(), dialog.message.text())
+    check("the display settings reached the layer", (layer.display("palette"), layer.display("text"),
+          layer.display("fontSize"), round(layer.opacity(), 2)) == ("Dusk", "false", "20", 0.8))
+    if switch:
+        check("the context parameter %s was changed" % switch, layer.context_parameters().get(switch) != before)
+    check("drawn with the changed properties", picture("1-properties-applied") > 8)
+
+    dialog.palette_box.setCurrentText("Day")
+    dialog.switches["text"].setChecked(True)
+    dialog.numbers["fontSize"].setValue(15)
+    dialog.opacity.setValue(100)
+    if switch:
+        dialog.context[switch][0].setChecked(before == "true")
+    check("the properties are put back", dialog.apply() and layer.display("palette") == "Day")
+    dialog.deleteLater()
+    settle()
+
+
+def run():
+    from qgis.core import Qgis
+    log("QGIS %s" % Qgis.QGIS_VERSION)
+    messages = []
+    QgsApplication.messageLog().messageReceived.connect(
+        lambda text, tag, level: messages.append((tag, int(level) if not hasattr(level, "value") else level.value, text)))
+
+    qgis.utils.updateAvailablePlugins()
+    check("the plugin is found", NAME in qgis.utils.available_plugins, qgis.utils.plugin_paths)
+    check("the plugin loads", qgis.utils.loadPlugin(NAME))
+    check("the plugin starts", qgis.utils.startPlugin(NAME))
+    plugin = qgis.utils.plugins[NAME]
+    iface.mainWindow().showNormal()
+    iface.mainWindow().resize(1400, 900)
+    settle()
+
+    for path in (["OpenS100", "Add S-100 dataset..."], ["OpenS100", "Catalogue folder..."],
+                 ["OpenS100", "Palette", "Night"], ["OpenS100", "Display mode", "base"], ["OpenS100", "Texts"]):
+        check("menu " + " > ".join(path), menu_action(*path) is not None)
+
+    # The dialogs: the first asks for the datasets, the second for the catalogue folder.
+    asked = []
+    QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: (asked.append("datasets"), ([DATASET], ""))[1])
+    QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: (asked.append("folder"), ROOT)[1])
+
+    started = time.time()
+    menu_action("OpenS100", "Add S-100 dataset...").trigger()
+    has = bool(catalogues.bundled_versions(catalogues.product_of(DATASET) or ""))
+    check("the dialogs were asked", asked == (["datasets"] if has else ["datasets", "folder"]), asked)
+    layers = plugin.layers()
+    check("one layer was added", len(layers) == 1, len(layers))
+    if not layers:
+        return
+    layer = layers[0]
+    canvas = iface.mapCanvas()
+    colours = picture("1-added")
+    log("     added and drawn in %d ms" % ((time.time() - started) * 1000))
+    log("     project CRS %s, canvas scale 1:%d, extent %s" % (
+        QgsProject.instance().crs().authid(), canvas.scale(), canvas.extent().toString(0)))
+    check("the layer is valid", layer.isValid())
+    log("     catalogues: S-%s %s" % (layer.catalogue().product, layer.catalogue().version or "of the folder"))
+    versions = catalogues.bundled_versions(layer.catalogue().product) if layer.catalogue().bundled else []
+    if len(versions) > 1:
+        title = "S-%s catalogue" % layer.catalogue().product
+        for version in reversed(versions):
+            menu_action("OpenS100", title, version).trigger()
+            check("drawn with the catalogues of %s" % version,
+                  layer.catalogue().version == version and picture("1-version-" + version) > 8)
+            log("     context: %s" % ", ".join(sorted(layer.context_parameters())))
+        menu_action("OpenS100", title, "As the dataset says").trigger()
+        settle()
+    check("the layer is in the layer tree", QgsProject.instance().layerTreeRoot().findLayer(layer.id()) is not None)
+    properties(layer)
+    check("the map shows the chart", colours > 8, "%d colours" % colours)
+
+    started = time.time()
+    canvas.zoomByFactor(0.25)
+    colours = picture("2-zoomed")
+    log("     zoomed in %d ms, scale 1:%d" % ((time.time() - started) * 1000, canvas.scale()))
+    check("zoomed in, the map shows the chart", colours > 8, "%d colours" % colours)
+
+    centre = canvas.center()
+    centre.setX(centre.x() + canvas.extent().width() / 3)
+    canvas.setCenter(centre)
+    canvas.refresh()
+    check("moved, the map shows the chart", picture("3-moved") > 8)
+
+    menu_action("OpenS100", "Palette", "Night").trigger()
+    check("night palette", picture("4-night") > 8)
+    # Where the chart is: the map outside a layer keeps the background colour of the project.
+    dark = canvas.grab().toImage()
+    values = [dark.pixelColor(x, y).lightness() for x in range(4, dark.width(), 8) for y in range(4, dark.height(), 8)]
+    values = [value for value in values if value < 255]
+    lightness = sum(values) / max(1, len(values))
+    check("the night picture is dark", lightness < 110, "mean lightness %d" % lightness)
+
+    menu_action("OpenS100", "Texts").trigger()
+    menu_action("OpenS100", "Display mode", "base").trigger()
+    check("base display, no texts", picture("5-night-base") > 2)
+    menu_action("OpenS100", "Texts").trigger()
+    menu_action("OpenS100", "Display mode", "all").trigger()
+    menu_action("OpenS100", "Palette", "Day").trigger()
+
+    QgsProject.instance().setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+    canvas.zoomToFullExtent()
+    check("project in EPSG:4326", picture("6-wgs84") > 8, canvas.mapSettings().destinationCrs().authid())
+    canvas.setRotation(30)
+    check("rotated map", picture("7-rotated") > 2)
+    canvas.setRotation(0)
+    QgsProject.instance().setCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
+    canvas.zoomToFullExtent()
+
+    # A project: saved, closed, opened again.
+    project = os.path.join(OUT, "project.qgz")
+    check("the project is saved", QgsProject.instance().write(project))
+    QgsProject.instance().clear()
+    settle()
+    check("the project is empty", not plugin.layers())
+    check("the project is read", QgsProject.instance().read(project))
+    layers = plugin.layers()
+    check("the layer came back", len(layers) == 1 and layers[0].isValid(), len(layers))
+    check("the map shows the chart again", picture("8-reopened") > 8)
+
+    QgsProject.instance().clear()
+    settle()
+    qgis.utils.unloadPlugin(NAME)
+    check("the menu is gone", menu_action("OpenS100") is None)
+    settle()
+
+    for tag, level, text in messages:
+        if level >= 1:
+            log("     message [%s] level %d: %s" % (tag, level, text[:400]))
+    check("no warning from the plugin", not [m for m in messages if m[0] == "OpenS100" and m[1] >= 1])
+
+
+def main():
+    try:
+        run()
+    except Exception:
+        log(traceback.format_exc())
+        failures.append("exception")
+    log("FAILED" if failures else "PASSED")
+    log_file.close()
+    QgsProject.instance().setDirty(False)
+    QTimer.singleShot(200, lambda: os._exit(1 if failures else 0))
+
+
+QTimer.singleShot(1500, main)

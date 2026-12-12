@@ -96,7 +96,14 @@ As a layer of a QGIS map, with no window:
 & "C:\Program Files\QGIS 4.0.0\bin\python-qgis.bat" tests\qgis_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000 tests\out\qgis.png
 ```
 
-In QGIS: link or copy `plugin\opens100_qgis` into the `python\plugins` directory of the profile,
+In the QGIS window, driven by a script (the menu, zooming, the palettes, a project saved and
+read again; it uses an empty profile and writes pictures of the window to `tests\out`):
+
+```powershell
+.\tests\gui_test.ps1 -Catalogues <OpenS100>\ProgramData -Dataset <OpenS100>\SampleData\101KR005X01NE.000
+```
+
+By hand in QGIS: link or copy `plugin\opens100_qgis` into the `python\plugins` directory of the profile,
 enable *OpenS100* in the plugin manager, then *Plugins > OpenS100 > Add S-100 dataset...*. For a
 product the plugin has no catalogues of, it asks once for the folder of the catalogues: a
 directory with `FC` and `PC`, laid out as OpenS100's `ProgramData`.
