@@ -13,6 +13,7 @@ from .layer import LOG, S100Layer, S100LayerType
 MENU = "&OpenS100"
 SETTING_ROOT = "opens100/catalogueRoot"
 SETTING_LAST = "opens100/lastDirectory"
+SETTING_VERSION = "opens100/catalogueVersion/"   # + the product: "" lets the dataset say
 FILTER = "S-100 datasets (*.000 *.gml *.h5 *.hdf5);;All files (*)"
 
 
@@ -38,6 +39,12 @@ class OpenS100Plugin:
         for action in self.actions:
             self.iface.addPluginToMenu(MENU, action)
         self.iface.addToolBarIcon(add)
+
+        # A product the plugin has several versions of the catalogues of: which one draws.
+        for product in catalogues.bundled_products():
+            versions = catalogues.bundled_versions(product)
+            if len(versions) > 1:
+                self._add_version_menu(product, versions)
 
         self._add_choice_menu("Palette", "palette", PALETTES)
         self._add_choice_menu("Display mode", "mode", MODES)
@@ -76,6 +83,39 @@ class OpenS100Plugin:
         self.actions.append(menu.menuAction())
         self.iface.addPluginToMenu(MENU, menu.menuAction())
 
+    def _add_version_menu(self, product, versions):
+        window = self.iface.mainWindow()
+        menu = QMenu("S-%s catalogue" % product, window)
+        group = QActionGroup(menu)
+        chosen = QgsSettings().value(SETTING_VERSION + product, "", type=str)
+        for version in [""] + versions:
+            action = QAction(version or "As the dataset says", menu)
+            action.setCheckable(True)
+            action.setChecked(version == (chosen if chosen in versions else ""))
+            action.triggered.connect(lambda checked, value=version: self.set_version(product, value))
+            group.addAction(action)
+            menu.addAction(action)
+        self.menus.append((menu, group))
+        self.actions.append(menu.menuAction())
+        self.iface.addPluginToMenu(MENU, menu.menuAction())
+
+    def set_version(self, product, version):
+        """The version of the catalogues the datasets of a product are drawn with ("": theirs)."""
+        QgsSettings().setValue(SETTING_VERSION + product, version)
+        root = self.catalogue_root(ask=False)
+        for layer in self.layers():
+            now = layer.catalogue()
+            if now is None or now.product != product:
+                continue
+            chosen = catalogues.choose(layer.dataset(), product, root, version)
+            if chosen is None or chosen == now:
+                continue
+            try:
+                layer.open(layer.dataset(), chosen)
+                self._say("%s: S-%s %s" % (layer.name(), product, chosen.version))
+            except BridgeError as error:
+                self._warn("%s: %s" % (layer.name(), error))
+
     def layers(self):
         return [layer for layer in QgsProject.instance().mapLayers().values() if isinstance(layer, S100Layer)]
 
@@ -97,7 +137,7 @@ class OpenS100Plugin:
         """The directory with FC/ and PC/ (the ProgramData of OpenS100)."""
         before = QgsSettings().value(SETTING_ROOT, "", type=str)
         root = QFileDialog.getExistingDirectory(
-            self.iface.mainWindow(), "Folder of the catalogues (it has FC and PC, as OpenS100's ProgramData)", before)
+            self.iface.mainWindow(), "Folder of the catalogues of other products (it has FC and PC, as OpenS100's ProgramData)", before)
         if not root:
             return ""
         if not catalogues.is_catalogue_root(root):
@@ -113,9 +153,15 @@ class OpenS100Plugin:
         if not paths:
             return
         settings.setValue(SETTING_LAST, os.path.dirname(paths[0]))
-        root = self.catalogue_root()
-        if not root:
-            return
+        # The directory of the user is asked for only when a dataset needs it.
+        root = self.catalogue_root(ask=False)
+        for path in paths:
+            product = catalogues.product_of(path)
+            if product and not catalogues.bundled_versions(product) and not catalogues.is_catalogue_root(root):
+                root = self.catalogue_root()
+                if not root:
+                    return
+                break
 
         added = []
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -138,17 +184,22 @@ class OpenS100Plugin:
         if product is None:
             self._warn("%s: cannot tell which product it is of (its name does not begin with the number)" % name)
             return None
-        pair = catalogues.catalogues_of(root, product)
-        if pair is None:
+        version = QgsSettings().value(SETTING_VERSION + product, "", type=str)
+        chosen = catalogues.choose(path, product, root, version)
+        if chosen is None:
             self._warn("%s: there are no catalogues of S-%s in %s" % (name, product, root))
             return None
         layer = S100Layer(os.path.splitext(name)[0])
         try:
-            layer.open(path, pair[0], pair[1])
+            layer.open(path, chosen)
         except BridgeError as error:
             self._warn("%s: %s" % (name, error))
             return None
+        self._say("%s: S-%s %s" % (name, product, chosen.version if chosen.bundled else "catalogues of " + root))
         return layer
+
+    def _say(self, message):
+        QgsMessageLog.logMessage(message, LOG, Qgis.MessageLevel.Info)
 
     def _warn(self, message):
         QgsMessageLog.logMessage(message, LOG, Qgis.MessageLevel.Warning)

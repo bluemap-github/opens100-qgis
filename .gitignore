@@ -3,3 +3,5 @@ plugin/opens100_qgis/bin/
 __pycache__/
 *.pyc
 tests/out/
+plugin/opens100_qgis/bundled/
+dist/

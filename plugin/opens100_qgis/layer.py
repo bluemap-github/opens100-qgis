@@ -20,6 +20,7 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QRectF
 from qgis.PyQt.QtGui import QImage
 
+from . import catalogues
 from .bridge import MODES, PALETTES, BridgeError, View
 
 LOG = "OpenS100"
@@ -106,18 +107,20 @@ class S100Layer(QgsPluginLayer):
         self.setCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
         self._view = None
         self._dataset = ""
-        self._features = ""
-        self._portrayal = ""
+        self._catalogue = None
         self._display = dict(DISPLAY_DEFAULTS)
         self._context = {}
         self.setValid(False)
 
     # What the layer shows.
 
-    def open(self, dataset, feature_catalogue, portrayal_catalogue):
-        """Opens the dataset with the catalogues of its product. Raises BridgeError."""
+    def open(self, dataset, catalogue):
+        """Opens the dataset with catalogues of its product (catalogues.Catalogue). Raises BridgeError.
+
+        Called again with other catalogues, the layer is drawn with those.
+        """
         view = View()
-        view.add_catalogue(feature_catalogue, portrayal_catalogue)
+        view.add_catalogue(catalogue.features, catalogue.portrayal)
         for name, value in self._display.items():
             view.set_display(name, value)
         for name, value in self._context.items():
@@ -130,16 +133,20 @@ class S100Layer(QgsPluginLayer):
 
         self._view = view
         self._dataset = dataset
-        self._features = feature_catalogue
-        self._portrayal = portrayal_catalogue
+        self._catalogue = catalogue
         self.setExtent(QgsRectangle(xmin, ymin, xmax, ymax))
         self.setValid(True)
+        self.triggerRepaint()
 
     def view(self):
         return self._view
 
     def dataset(self):
         return self._dataset
+
+    def catalogue(self):
+        """The catalogues the layer is drawn with (catalogues.Catalogue), or None."""
+        return self._catalogue
 
     def display(self, name):
         return self._display.get(name)
@@ -177,7 +184,7 @@ class S100Layer(QgsPluginLayer):
         layer._context = dict(self._context)
         if self._dataset:
             try:
-                layer.open(self._dataset, self._features, self._portrayal)
+                layer.open(self._dataset, self._catalogue)
             except BridgeError as error:
                 QgsMessageLog.logMessage(str(error), LOG, Qgis.MessageLevel.Warning)
         return layer
@@ -187,8 +194,15 @@ class S100Layer(QgsPluginLayer):
         element.setAttribute("type", "plugin")
         element.setAttribute("name", S100Layer.LAYER_TYPE)
         element.setAttribute("dataset", context.pathResolver().writePath(self._dataset))
-        element.setAttribute("featureCatalogue", context.pathResolver().writePath(self._features))
-        element.setAttribute("portrayalCatalogue", context.pathResolver().writePath(self._portrayal))
+        if self._catalogue is not None:
+            # Catalogues of the plugin are kept by product and version: the plugin may be
+            # somewhere else when the project is read.
+            element.setAttribute("product", self._catalogue.product)
+            if self._catalogue.bundled:
+                element.setAttribute("catalogueVersion", self._catalogue.version)
+            else:
+                element.setAttribute("featureCatalogue", context.pathResolver().writePath(self._catalogue.features))
+                element.setAttribute("portrayalCatalogue", context.pathResolver().writePath(self._catalogue.portrayal))
         for name, value in self._display.items():
             element.setAttribute("display-" + name, value)
         for name, value in self._context.items():
@@ -205,10 +219,19 @@ class S100Layer(QgsPluginLayer):
             elif attribute.name().startswith("context-"):
                 self._context[attribute.name()[len("context-"):]] = attribute.value()
         dataset = context.pathResolver().readPath(element.attribute("dataset"))
-        features = context.pathResolver().readPath(element.attribute("featureCatalogue"))
-        portrayal = context.pathResolver().readPath(element.attribute("portrayalCatalogue"))
+        product = element.attribute("product") or catalogues.product_of(dataset) or ""
+        version = element.attribute("catalogueVersion")
+        if version:
+            # A version the plugin no longer has: the one the dataset says, or the newest.
+            catalogue = catalogues.bundled(product, version) or catalogues.choose(dataset, product)
+        else:
+            catalogue = catalogues.Catalogue(
+                context.pathResolver().readPath(element.attribute("featureCatalogue")),
+                context.pathResolver().readPath(element.attribute("portrayalCatalogue")), product, "", False)
         try:
-            self.open(dataset, features, portrayal)
+            if catalogue is None:
+                raise BridgeError("the plugin has no catalogues of S-%s" % product)
+            self.open(dataset, catalogue)
         except BridgeError as error:
             QgsMessageLog.logMessage("%s: %s" % (os.path.basename(dataset), error), LOG, Qgis.MessageLevel.Warning)
             self.setValid(False)

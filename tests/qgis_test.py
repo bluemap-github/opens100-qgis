@@ -39,6 +39,7 @@ def main():
     parser.add_argument("--crs", default="EPSG:3857")
     parser.add_argument("--palette", default="Day")
     parser.add_argument("--size", nargs=2, type=int, default=[1200, 800])
+    parser.add_argument("--version", default="")
     arguments = parser.parse_args()
 
     application = QgsApplication([], False)
@@ -47,12 +48,14 @@ def main():
     QgsApplication.pluginLayerRegistry().addPluginLayerType(layer_type)
 
     product = catalogues.product_of(arguments.dataset)
-    pair = catalogues.catalogues_of(arguments.root, product) if product else None
-    if pair is None:
-        sys.exit("no catalogues of the product of %s in %s" % (arguments.dataset, arguments.root))
+    root = "" if arguments.root == "-" else arguments.root
+    chosen = catalogues.choose(arguments.dataset, product, root, arguments.version) if product else None
+    if chosen is None:
+        sys.exit("no catalogues of the product of %s (directory: %s)" % (arguments.dataset, root or "none"))
+    print("catalogues: S-%s %s" % (product, (chosen.version + ", of the plugin") if chosen.bundled else "of " + root))
     layer = S100Layer(os.path.basename(arguments.dataset))
     layer.set_display("palette", arguments.palette)
-    layer.open(arguments.dataset, pair[0], pair[1])
+    layer.open(arguments.dataset, chosen)
     if not layer.isValid():
         sys.exit("the layer is not valid")
     QgsProject.instance().addMapLayer(layer)

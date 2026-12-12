@@ -1,9 +1,10 @@
 """Draws a dataset through the bridge with no QGIS, as a PNG file.
 
     python tests/render_test.py <catalogue root> <dataset> <picture.png> [--palette Night]
-                                [--size 1200 800] [--context SafetyContour=10]...
+                                [--size 1200 800] [--context SafetyContour=10]... [--version 2.0.0]
 
-The catalogue root is a directory with FC/ and PC/ (OpenS100's ProgramData).
+The catalogue root is a directory with FC/ and PC/ (OpenS100's ProgramData), used for a product
+the plugin has no catalogues of; "-" for none. --version asks for a version of the plugin's.
 """
 import argparse
 import os
@@ -58,17 +59,20 @@ def main():
     parser.add_argument("--palette", default="Day")
     parser.add_argument("--size", nargs=2, type=int, default=[1200, 800])
     parser.add_argument("--context", action="append", default=[])
+    parser.add_argument("--version", default="")
     arguments = parser.parse_args()
     width, height = arguments.size
 
     product = catalogues.product_of(arguments.dataset)
-    pair = catalogues.catalogues_of(arguments.root, product) if product else None
-    if pair is None:
-        sys.exit("no catalogues of the product of %s in %s" % (arguments.dataset, arguments.root))
+    root = "" if arguments.root == "-" else arguments.root
+    chosen = catalogues.choose(arguments.dataset, product, root, arguments.version) if product else None
+    if chosen is None:
+        sys.exit("no catalogues of the product of %s (directory: %s)" % (arguments.dataset, root or "none"))
+    print("catalogues: S-%s %s" % (product, (chosen.version + ", of the plugin") if chosen.bundled else "of " + root))
 
     started = time.perf_counter()
     view = View()
-    view.add_catalogue(*pair)
+    view.add_catalogue(chosen.features, chosen.portrayal)
     view.set_display("palette", arguments.palette)
     for item in arguments.context:
         name, value = item.split("=", 1)
