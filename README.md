@@ -4,7 +4,59 @@ A QGIS plugin that opens IHO S-100 datasets (S-101 cells, GML and HDF5 products)
 draws them with the feature and portrayal catalogues of their product, using
 [OpenS100](https://github.com/S-100ExpertTeam/OpenS100).
 
-Status: prototype. Windows x64, QGIS 3.22 to 4.x.
+![An S-101 chart as a layer of QGIS](docs/images/s101-day.png)
+
+The chart is the one an S-100 viewer shows: OpenS100 runs the portrayal rules of the catalogue
+(Lua for S-101, XSLT for the other products) and draws the result, symbols, light sectors,
+soundings and texts included. In QGIS it is a layer like any other: it is moved and zoomed with
+the map, lies over and under other layers, and is kept in the project.
+
+Status: prototype. Windows x64. Tried with QGIS 4.0; written for 3.22 and later.
+
+## What it does
+
+**Several products over one another.** Each dataset is a layer, so the layer tree decides what
+is on top and each layer has its opacity. Here surface currents (S-111) over the chart, and a
+bathymetric surface (S-102) over it at 75 %:
+
+| S-111 over S-101 | S-102 over S-101 |
+|---|---|
+| ![Surface currents over the chart](docs/images/s111-over-s101.png) | ![A bathymetric surface over the chart](docs/images/s102-over-s101.png) |
+
+**The display of a chart.** The palettes Day, Dusk and Night, the display category (base,
+standard, all), texts, the sizes of symbols and texts, from the menu *OpenS100* for all layers
+or in the properties of one layer:
+
+| Night palette | Properties of the layer: display |
+|---|---|
+| ![The chart with the night palette](docs/images/s101-night.png) | ![The display page of the layer properties](docs/images/properties-display.png) |
+
+**The context parameters of the portrayal catalogue.** The safety contour, the safety depth,
+simplified symbols and the others the catalogue defines are set a layer, and the rules run
+again:
+
+![The context parameters of the S-101 portrayal catalogue](docs/images/properties-context.png)
+
+**Catalogues that come with the plugin.** S-101 (2.1.0 and 2.0.0), S-102, S-104, S-111, S-124,
+S-128 and S-129, as published in the IHO registry; an S-101 cell is drawn with the catalogues
+of its edition. See [Catalogues](#catalogues).
+
+The pictures show S-100 test datasets of Australia (Port Phillip Heads); they are not for
+navigation. `docs/pictures.py` takes them.
+
+## Using it
+
+Install the archive of the plugin (`opens100_qgis-<version>.zip`) with *Plugins > Manage and
+Install Plugins > Install from ZIP*, then:
+
+1. *Plugins > OpenS100 > Add S-100 dataset...* and choose a dataset (`.000`, `.gml`, `.h5`).
+   Its name begins with the number of its product (`101...`).
+2. For a product the plugin has no catalogues of, it asks once for a folder with `FC` and `PC`
+   (laid out as OpenS100's `ProgramData`).
+3. Right-click the layer > *Properties...* for the display and the context parameters.
+
+No archive is published yet: it is made with `tools/package.py`, see
+[The archive QGIS installs](#the-archive-qgis-installs).
 
 ## How it is made
 
