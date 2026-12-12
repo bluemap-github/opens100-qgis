@@ -251,7 +251,8 @@ class S100LayerType(QgsPluginLayerType):
         from qgis.utils import iface
 
         from .properties import S100LayerProperties
-        dialog = S100LayerProperties(layer, iface.mainWindow() if iface is not None else None)
+        dialog = S100LayerProperties(layer, iface.mainWindow() if iface is not None else None,
+                                     iface.mapCanvas() if iface is not None else None)
         dialog.exec()
         return True
 

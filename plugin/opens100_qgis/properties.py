@@ -1,22 +1,28 @@
-"""The properties of an S-100 layer: what it is, how it is displayed, the context parameters."""
+"""The properties of an S-100 layer, as the layer properties of QGIS look: pages chosen in a
+list at the left (Information, Source, Display, Context parameters, Rendering)."""
+import html
 import os
 
-from qgis.core import Qgis, QgsMessageLog
-from qgis.PyQt.QtCore import Qt
+from qgis.core import Qgis, QgsApplication, QgsMessageLog
+from qgis.gui import QgsFilterLineEdit, QgsOpacityWidget, QgsOptionsDialogBase, QgsScaleRangeWidget
+from qgis.PyQt.QtCore import QSize, Qt
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QScrollArea,
-    QSlider,
     QSpinBox,
-    QTabWidget,
+    QSplitter,
+    QStackedWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -28,13 +34,16 @@ LOG = "OpenS100"
 
 # The display settings of the bridge that are numbers: name, label, default, lowest, highest,
 # decimals (0: a whole number).
-NUMBERS = (
+CONTOURS = (
     ("safetyContour", "Safety contour (m)", 30.0, -100.0, 12000.0, 1),
     ("shallowContour", "Shallow contour (m)", 10.0, -100.0, 12000.0, 1),
     ("deepContour", "Deep contour (m)", 30.0, -100.0, 12000.0, 1),
+)
+SIZES = (
     ("symbolScale", "Size of symbols", 5.0, 0.5, 50.0, 1),
     ("fontSize", "Size of texts", 15.0, 4.0, 100.0, 0),
 )
+NUMBERS = CONTOURS + SIZES
 SWITCHES = (
     ("text", "Texts", True),
     ("applyScaleMin", "Hide a feature below its scale minimum", True),
@@ -46,43 +55,137 @@ def _is_switch(value):
     return value.lower() in ("true", "false")
 
 
-class S100LayerProperties(QDialog):
-    def __init__(self, layer, parent=None):
-        super().__init__(parent)
+def information(layer):
+    """What the layer is, as the Information page of a QGIS layer tells it (HTML)."""
+    def row(name, value):
+        return "<tr><td class=\"highlight\">%s</td><td>%s</td></tr>" % (html.escape(name), html.escape(str(value)))
+
+    rows = [row("Name", layer.name()), row("Dataset", layer.dataset())]
+    catalogue = layer.catalogue()
+    if catalogue is not None:
+        rows.append(row("Product", "S-" + catalogue.product))
+        rows.append(row("Catalogues", (catalogue.version + " (of the plugin)") if catalogue.bundled else "of a folder"))
+        rows.append(row("Feature catalogue", catalogue.features))
+        rows.append(row("Portrayal catalogue", os.path.dirname(catalogue.portrayal)))
+    rows.append(row("Drawn by", "OpenS100"))
+    extent = layer.extent()
+    place = [row("CRS", "%s - %s" % (layer.crs().authid(), layer.crs().description())),
+             row("Extent", "%.4f, %.4f : %.4f, %.4f" % (
+                 extent.xMinimum(), extent.yMinimum(), extent.xMaximum(), extent.yMaximum()))]
+    parameters = layer.context_parameters()
+    context = [row(name, parameters[name]) for name in sorted(parameters)]
+
+    parts = ["<html><head><style>%s</style></head><body>" % (
+        QgsApplication.reportStyleSheet() if hasattr(QgsApplication, "reportStyleSheet") else "")]
+    for title, lines in (("Information from provider", rows), ("Coordinate Reference System (CRS)", place),
+                         ("Context parameters", context)):
+        if lines:
+            parts.append("<h1>%s</h1><hr><table class=\"list-view\">%s</table><br>" % (title, "".join(lines)))
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+class S100LayerProperties(QgsOptionsDialogBase):
+    def __init__(self, layer, parent=None, canvas=None):
+        super().__init__("S100LayerProperties", parent)
         self.layer = layer
-        self.setWindowTitle("Layer Properties - %s" % layer.name())
-        self.resize(560, 620)
+        self.canvas = canvas
 
-        tabs = QTabWidget(self)
-        tabs.addTab(self._information(), "Information")
-        tabs.addTab(self._display(), "Display")
-        tabs.addTab(self._context(), "Context parameters")
-        tabs.setCurrentIndex(1)
-        self.tabs = tabs
+        # The parts QgsOptionsDialogBase looks for, by their names.
+        self.search = QgsFilterLineEdit()
+        self.search.setObjectName("mSearchLineEdit")
+        self.search.setShowSearchIcon(True)
+        pages = QListWidget()
+        pages.setObjectName("mOptionsListWidget")
+        pages.setIconSize(QSize(32, 32))
+        pages.setFrameShape(QFrame.Shape.NoFrame)
+        left = QFrame()
+        left.setObjectName("mOptionsListFrame")
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.search)
+        column.addWidget(pages)
 
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("mOptionsStackedWidget")
         standard = QDialogButtonBox.StandardButton
-        buttons = QDialogButtonBox(standard.Ok | standard.Cancel | standard.Apply, self)
+        buttons = QDialogButtonBox(standard.Ok | standard.Cancel | standard.Apply)
+        buttons.setObjectName("mButtonBox")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         buttons.button(standard.Apply).clicked.connect(self.apply)
-        self.message = QLabel("", self)
+        self.message = QLabel("")
         self.message.setWordWrap(True)
+        self.message.setVisible(False)
+        right = QFrame()
+        right.setObjectName("mOptionsFrame")
+        column = QVBoxLayout(right)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.stack)
+        column.addWidget(self.message)
+        column.addWidget(buttons)
 
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setObjectName("mOptionsSplitter")
+        splitter.addWidget(left)
+        splitter.addWidget(right)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(1, 1)
         layout = QVBoxLayout(self)
-        layout.addWidget(tabs)
-        layout.addWidget(self.message)
-        layout.addWidget(buttons)
+        layout.addWidget(splitter)
+
+        for title, tip, icon, page in (
+                ("Information", "Information", "propertyicons/metadata.svg", self._information()),
+                ("Source", "Source", "propertyicons/system.svg", self._source()),
+                ("Display", "Display", "propertyicons/symbology.svg", self._display()),
+                ("Context parameters", "Context parameters of the portrayal catalogue",
+                 "propertyicons/attributes.svg", self._context()),
+                ("Rendering", "Rendering", "propertyicons/rendering.svg", self._rendering())):
+            item = QListWidgetItem(QgsApplication.getThemeIcon(icon), title)
+            item.setToolTip(tip)
+            pages.addItem(item)
+            self.stack.addWidget(page)
+
+        self.resize(820, 620)
+        self.initOptionsBase(False, "Layer Properties - %s" % layer.name())
+        # QgsOptionsDialogBase of some versions does not turn the page with the list.
+        pages.currentRowChanged.connect(self.stack.setCurrentIndex)
+        pages.setCurrentRow(2)
+        self.stack.setCurrentIndex(2)
+        self.pages = pages
 
     # The pages.
 
-    def _information(self):
-        page = QWidget()
-        form = QFormLayout(page)
-        self.name = QLineEdit(self.layer.name())
-        form.addRow("Name", self.name)
-        form.addRow("Dataset", self._text(self.layer.dataset()))
-        catalogue = self.layer.catalogue()
+    @staticmethod
+    def _page(*parts):
+        """A page that scrolls, its parts one under the other."""
+        inside = QWidget()
+        column = QVBoxLayout(inside)
+        for part in parts:
+            column.addWidget(part)
+        column.addStretch(1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidget(inside)
+        return area
 
+    def _information(self):
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(False)
+        self.browser.setHtml(information(self.layer))
+        return self.browser
+
+    def _source(self):
+        settings = QGroupBox("Settings")
+        form = QFormLayout(settings)
+        self.name = QLineEdit(self.layer.name())
+        form.addRow("Layer name", self.name)
+
+        source = QGroupBox("Dataset and catalogues")
+        form = QFormLayout(source)
+        form.addRow("Dataset", self._path(self.layer.dataset()))
+        catalogue = self.layer.catalogue()
         self.version = None
         if catalogue is not None:
             form.addRow("Product", self._text("S-" + catalogue.product))
@@ -91,19 +194,21 @@ class S100LayerProperties(QDialog):
                 self.version = QComboBox()
                 self.version.addItems(versions)
                 self.version.setCurrentIndex(versions.index(catalogue.version))
-                form.addRow("Catalogues", self.version)
+                form.addRow("Version of the catalogues", self.version)
             else:
-                form.addRow("Catalogues", self._text(catalogue.version or "of a folder"))
-            form.addRow("Feature catalogue", self._text(catalogue.features))
-            form.addRow("Portrayal catalogue", self._text(os.path.dirname(catalogue.portrayal)))
-        extent = self.layer.extent()
-        form.addRow("Extent (EPSG:3857)", self._text("%.1f, %.1f : %.1f, %.1f" % (
-            extent.xMinimum(), extent.yMinimum(), extent.xMaximum(), extent.yMaximum())))
-        return page
+                form.addRow("Version of the catalogues", self._text(catalogue.version or "of a folder"))
+            form.addRow("Feature catalogue", self._path(catalogue.features))
+            form.addRow("Portrayal catalogue", self._path(os.path.dirname(catalogue.portrayal)))
+
+        place = QGroupBox("Assigned Coordinate Reference System (CRS)")
+        form = QFormLayout(place)
+        form.addRow(self._text("%s - %s. OpenS100 draws in this projection; it cannot be changed." % (
+            self.layer.crs().authid(), self.layer.crs().description())))
+        return self._page(settings, source, place)
 
     def _display(self):
-        page = QWidget()
-        form = QFormLayout(page)
+        chart = QGroupBox("Chart display")
+        form = QFormLayout(chart)
         self.palette_box = QComboBox()
         self.palette_box.addItems(PALETTES)
         self.palette_box.setCurrentText(self.layer.display("palette") or PALETTES[0])
@@ -112,17 +217,28 @@ class S100LayerProperties(QDialog):
         self.mode.addItems(MODES)
         self.mode.setCurrentText(self.layer.display("mode") or "all")
         form.addRow("Display category", self.mode)
-
         self.switches = {}
         for name, label, default in SWITCHES:
             box = QCheckBox(label)
             value = self.layer.display(name)
             box.setChecked(default if value is None else value == "true")
             self.switches[name] = box
-            form.addRow("", box)
+            form.addRow(box)
 
         self.numbers = {}
-        for name, label, default, lowest, highest, decimals in NUMBERS:
+        sizes = QGroupBox("Sizes")
+        self._numbers(QFormLayout(sizes), SIZES)
+        contours = QGroupBox("Depth contours of coverage products (S-102)")
+        form = QFormLayout(contours)
+        self._numbers(form, CONTOURS)
+        note = QLabel("A portrayal catalogue with context parameters (S-101) has its own contours, "
+                      "on the page Context parameters.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        return self._page(chart, sizes, contours)
+
+    def _numbers(self, form, numbers):
+        for name, label, default, lowest, highest, decimals in numbers:
             if decimals:
                 box = QDoubleSpinBox()
                 box.setDecimals(decimals)
@@ -134,28 +250,14 @@ class S100LayerProperties(QDialog):
             box.setValue(number if decimals else int(number))
             self.numbers[name] = box
             form.addRow(label, box)
-        note = QLabel("The contours here are used by the coverage products (S-102). A portrayal "
-                      "catalogue with context parameters has its own, on the next page.")
-        note.setWordWrap(True)
-        form.addRow(note)
-
-        self.opacity = QSlider(Qt.Orientation.Horizontal)
-        self.opacity.setRange(0, 100)
-        self.opacity.setValue(int(round(self.layer.opacity() * 100)))
-        form.addRow("Opacity (%)", self.opacity)
-        return page
 
     def _context(self):
         """One row a context parameter of the portrayal catalogue."""
         self.context = {}
-        inside = QWidget()
-        form = QFormLayout(inside)
-        self.context_form = form
+        group = QGroupBox("Context parameters of the portrayal catalogue")
+        self.context_form = QFormLayout(group)
         self._fill_context()
-        area = QScrollArea()
-        area.setWidgetResizable(True)
-        area.setWidget(inside)
-        return area
+        return self._page(group)
 
     def _fill_context(self):
         form = self.context_form
@@ -174,6 +276,32 @@ class S100LayerProperties(QDialog):
             form.addRow(name, editor)
         if not parameters:
             form.addRow(QLabel("The portrayal catalogue of this layer has no context parameters."))
+
+    def _rendering(self):
+        layer = QGroupBox("Layer rendering")
+        form = QFormLayout(layer)
+        self.opacity = QgsOpacityWidget()
+        self.opacity.setOpacity(self.layer.opacity())
+        form.addRow("Opacity", self.opacity)
+
+        self.scales = QGroupBox("Scale dependent visibility")
+        self.scales.setCheckable(True)
+        self.scales.setChecked(self.layer.hasScaleBasedVisibility())
+        column = QVBoxLayout(self.scales)
+        self.scale_range = QgsScaleRangeWidget()
+        if self.canvas is not None:
+            self.scale_range.setMapCanvas(self.canvas)
+        self.scale_range.setScaleRange(self.layer.minimumScale(), self.layer.maximumScale())
+        column.addWidget(self.scale_range)
+        return self._page(layer, self.scales)
+
+    @staticmethod
+    def _path(path):
+        """A path that can be long: in one line, read and copied but not changed."""
+        line = QLineEdit(path)
+        line.setReadOnly(True)
+        line.setCursorPosition(0)
+        return line
 
     @staticmethod
     def _text(text):
@@ -227,11 +355,16 @@ class S100LayerProperties(QDialog):
                 except BridgeError as error:
                     problems.append("%s: %s" % (name, error))
 
-        if abs(layer.opacity() * 100 - self.opacity.value()) >= 0.5:
-            layer.setOpacity(self.opacity.value() / 100.0)
+        if abs(layer.opacity() - self.opacity.opacity()) >= 0.005:
+            layer.setOpacity(self.opacity.opacity())
+        layer.setScaleBasedVisibility(self.scales.isChecked())
+        layer.setMinimumScale(self.scale_range.minimumScale())
+        layer.setMaximumScale(self.scale_range.maximumScale())
         layer.triggerRepaint()
+        self.browser.setHtml(information(layer))
 
         self.message.setText("\n".join(problems))
+        self.message.setVisible(bool(problems))
         for problem in problems:
             QgsMessageLog.logMessage("%s: %s" % (layer.name(), problem), LOG, Qgis.MessageLevel.Warning)
         return not problems

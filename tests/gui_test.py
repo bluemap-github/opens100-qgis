@@ -88,18 +88,21 @@ def properties(layer):
         dialog = QApplication.activeModalWidget()
         seen.append(type(dialog).__name__)
         if dialog is not None:
-            dialog.grab().save(os.path.join(OUT, "1-properties.png"))
+            for row in range(dialog.stack.count()):
+                dialog.pages.setCurrentRow(row)
+                QApplication.processEvents()
+                dialog.grab().save(os.path.join(OUT, "1-properties-%d.png" % row))
             dialog.reject()
 
     QTimer.singleShot(1500, close)
     iface.showLayerProperties(layer)
     check("QGIS opens the properties of the layer", seen == ["S100LayerProperties"], seen)
 
-    dialog = S100LayerProperties(layer, iface.mainWindow())
+    dialog = S100LayerProperties(layer, iface.mainWindow(), iface.mapCanvas())
     dialog.palette_box.setCurrentText("Dusk")
     dialog.switches["text"].setChecked(False)
     dialog.numbers["fontSize"].setValue(20)
-    dialog.opacity.setValue(80)
+    dialog.opacity.setOpacity(0.8)
     switch = next((name for name, (editor, _) in sorted(dialog.context.items()) if hasattr(editor, "isChecked")), None)
     before = layer.context_parameters().get(switch) if switch else None
     if switch:
@@ -114,7 +117,7 @@ def properties(layer):
     dialog.palette_box.setCurrentText("Day")
     dialog.switches["text"].setChecked(True)
     dialog.numbers["fontSize"].setValue(15)
-    dialog.opacity.setValue(100)
+    dialog.opacity.setOpacity(1.0)
     if switch:
         dialog.context[switch][0].setChecked(before == "true")
     check("the properties are put back", dialog.apply() and layer.display("palette") == "Day")
