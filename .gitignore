@@ -5,3 +5,4 @@ __pycache__/
 tests/out/
 plugin/opens100_qgis/bundled/
 dist/
+.vscode/
