@@ -52,9 +52,18 @@ navigation. `docs/pictures.py` takes them.
 
 ## Using it
 
-Download the archive of the plugin (`opens100_qgis-<version>.zip`) from the
+The plugin is for Windows, 64-bit. It is not in the plugin repository of QGIS (which takes no
+plugin with a compiled library), so QGIS is told where it is, once:
+
+1. *Plugins > Manage and Install Plugins > Settings*: tick *Show also Experimental Plugins*, and
+   under *Plugin Repositories* press *Add* with a name (`OpenS100`) and the address
+   `https://raw.githubusercontent.com/bluemap-github/opens100-qgis/main/plugins.xml`
+2. In *All*, look for *OpenS100* and install it. A newer version is then offered as an upgrade,
+   as for any plugin.
+
+Or download the archive (`opens100_qgis-<version>.zip`) from the
 [releases](https://github.com/bluemap-github/opens100-qgis/releases) and install it with
-*Plugins > Manage and Install Plugins > Install from ZIP* (Windows, 64-bit), then:
+*Install from ZIP*. Then:
 
 1. *Plugins > OpenS100 > Add S-100 dataset...* and choose a dataset (`.000`, `.gml`, `.h5`).
    Its name begins with the number of its product (`101...`).
@@ -136,6 +145,14 @@ python tools\package.py
 writes `dist\opens100_qgis-<version>.zip` (the plugin, the bridge and the catalogues), for
 *Plugins > Manage and Install Plugins > Install from ZIP*. It is what a release has: the tag is
 `v<version>`, with the version of `metadata.txt`.
+
+It also writes `plugins.xml`, the list QGIS reads as a plugin repository: it gives this version
+and the address of its archive in the release. A new version is published in this order, since
+the list must not point at an archive that is not there yet:
+
+1. the version of `metadata.txt`, then `build.ps1` and `tools\package.py`;
+2. the release `v<version>` with the archive;
+3. `plugins.xml` committed and pushed.
 
 ## Building the bridge
 

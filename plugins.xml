@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<plugins>
+  <pyqgis_plugin name="OpenS100" version="0.1.0">
+    <description>Draws IHO S-100 datasets (S-101, S-102, S-124 ...) with their feature and portrayal catalogues, using OpenS100.</description>
+    <about>Opens S-100 datasets (ISO 8211 cells, GML, HDF5) as layers. A layer is drawn by the OpenS100 portrayal engine: the rules of the product's portrayal catalogue (Lua for S-101, XSLT otherwise) decide what is drawn. Windows x64 only for now; the plugin carries a native library (bin/s100bridge.dll).</about>
+    <version>0.1.0</version>
+    <qgis_minimum_version>3.22</qgis_minimum_version>
+    <qgis_maximum_version>4.99</qgis_maximum_version>
+    <homepage>https://github.com/bluemap-github/opens100-qgis</homepage>
+    <file_name>opens100_qgis.0.1.0.zip</file_name>
+    <author_name>OpenS100 contributors</author_name>
+    <download_url>https://github.com/bluemap-github/opens100-qgis/releases/download/v0.1.0/opens100_qgis-0.1.0.zip</download_url>
+    <experimental>True</experimental>
+    <deprecated>False</deprecated>
+    <tracker>https://github.com/bluemap-github/opens100-qgis/issues</tracker>
+    <repository>https://github.com/bluemap-github/opens100-qgis</repository>
+    <tags>s-100,s-101,enc,hydrography,nautical chart</tags>
+    <server>False</server>
+  </pyqgis_plugin>
+</plugins>
