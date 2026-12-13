@@ -3,8 +3,9 @@ import os
 
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProject, QgsSettings
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtGui import QAction, QActionGroup, QIcon
-from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMenu
+from qgis.PyQt.QtGui import QIcon
+# QAction is of QtWidgets in Qt 5 and of QtGui in Qt 6: qgis.PyQt has it in QtWidgets for both.
+from qgis.PyQt.QtWidgets import QAction, QActionGroup, QApplication, QFileDialog, QMenu
 
 from . import catalogues
 from .bridge import MODES, PALETTES, BridgeError
