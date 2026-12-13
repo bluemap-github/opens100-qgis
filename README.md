@@ -40,7 +40,8 @@ again:
 **The pick report.** With the tool *Pick report*, a click on the map lists what the S-100 layers
 have there, the topmost layer first: the features with their attributes (the names of the feature
 catalogue, an enumeration with its listed value), the information types and the features they
-are associated with; for a grid (S-102, S-104, S-111) the values under the point.
+are associated with; for a grid (S-102, S-104, S-111) the values under the point. The feature
+chosen in the list is shown on the map: its points, its lines or its area, in magenta.
 
 **Catalogues that come with the plugin.** S-101 (2.1.0 and 2.0.0), S-102, S-104, S-111, S-124,
 S-128 and S-129, as published in the IHO registry; an S-101 cell is drawn with the catalogues
@@ -61,7 +62,8 @@ Install Plugins > Install from ZIP*, then:
 3. Right-click the layer > *Properties...* for the display and the context parameters.
 4. *Plugins > OpenS100 > Pick report* (also in the toolbar, and the *Pick report* button of the
    panel turns the tool on and off), then click on the map: the panel
-   *S-100 pick report* lists what is there.
+   *S-100 pick report* lists what is there, and the feature chosen in the list is shown on
+   the map in magenta.
 
 No archive is published yet: it is made with `tools/package.py`, see
 [The archive QGIS installs](#the-archive-qgis-installs).
@@ -82,7 +84,9 @@ OpenS100 viewer draws.
 
 The pick report is asked of the bridge for a point of EPSG:3857 and comes as JSON
 (`s100q_pick` in `s100bridge.h`): the bridge looks through the features of the datasets, as the
-OpenS100 viewer does, and reads the names in the feature catalogue.
+OpenS100 viewer does, and reads the names in the feature catalogue. The shape of a feature
+of the list comes the same way when it is chosen (`s100q_geometry`, in degrees of WGS 84), and
+QGIS draws it over the map as a rubber band.
 
 The *vector mode* (the drawing instructions turned into QGIS vector layers and symbols, chosen by
 the user a layer) is not written yet.
@@ -190,8 +194,7 @@ directory with `FC` and `PC`, laid out as OpenS100's `ProgramData`.
 - The display settings of OpenS100 are those of the process, so the bridge draws one layer at a
   time.
 - The pick report lists the features of the dataset at the point, also those the display
-  category or their scale minimum hide; the feature picked is not marked on the map. A point or
-  a line is picked within 5 pixels of the click.
+  category or their scale minimum hide. A point or a line is picked within 5 pixels of the click.
 
 ## Licence
 

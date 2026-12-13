@@ -104,6 +104,16 @@ S100Q_API int s100q_render(s100q_view* view, double xmin, double ymin, double xm
  * then surfaces from the smallest. */
 S100Q_API const char* s100q_pick(s100q_view* view, double x, double y, double tolerance);
 
+/* The shape of a feature of a dataset of the view, by the "dataset" and the "id" of the pick
+ * report, to show where it is. The text is JSON and holds until the next shape of the view;
+ * null when there is no such feature.
+ *
+ *   { "type": "point" | "line" | "polygon", "parts": [ [ [ longitude, latitude ] ... ] ... ] }
+ *
+ * Degrees of WGS 84. The parts of a point are its positions; of a line, the curves it is made
+ * of; of a polygon, its rings, the outer one first. */
+S100Q_API const char* s100q_geometry(s100q_view* view, const char* dataset, const char* id);
+
 #ifdef __cplusplus
 }
 #endif

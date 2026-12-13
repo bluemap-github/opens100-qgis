@@ -59,6 +59,22 @@ def main():
     x, y = to_mercator(*arguments.at) if arguments.at else ((xmin + xmax) / 2, (ymin + ymax) / 2)
     tolerance = arguments.tolerance if arguments.tolerance is not None else (xmax - xmin) / 200
     report = view.pick(x, y, tolerance)
+    # The shape of every feature picked: it has positions, and they are about the point.
+    shapes = {}
+    wrong = []
+    reach = math.degrees(tolerance / 6378137.0) * 1.5
+    for feature in report["features"]:
+        shape = view.geometry(feature["dataset"], feature["id"])
+        positions = [position for part in shape["parts"] for position in part]
+        shapes[feature["id"]] = "%s, %d parts, %d positions" % (shape["type"], len(shape["parts"]), len(positions))
+        if not positions:
+            wrong.append("%s has no positions" % feature["id"])
+            continue
+        longitudes = [p[0] for p in positions]
+        latitudes = [p[1] for p in positions]
+        if not (min(longitudes) - reach <= report["longitude"] <= max(longitudes) + reach
+                and min(latitudes) - reach <= report["latitude"] <= max(latitudes) + reach):
+            wrong.append("%s is not about the point: %s" % (feature["id"], shapes[feature["id"]]))
     if arguments.json:
         print(json.dumps(report, indent=1, ensure_ascii=False))
     else:
@@ -67,12 +83,15 @@ def main():
             name, about, code, rows = feature_rows(feature)
             print("%s [%s] %s" % (name, code, about))
             print_rows(rows, 1)
+            print("  shape: %s" % shapes[feature["id"]])
         for coverage in report["coverages"]:
             print("%s %s, %s" % (coverage["product"], coverage["title"], coverage["dataset"]))
             print_rows([(name, value, "", []) for name, value in coverage["rows"]], 1)
     print("%d features, %d grids" % (len(report["features"]), len(report["coverages"])))
     if not report["features"] and not report["coverages"]:
         sys.exit("nothing was picked")
+    if wrong:
+        sys.exit("\n".join(wrong))
 
 
 if __name__ == "__main__":

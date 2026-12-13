@@ -144,10 +144,22 @@ def pick_report(plugin):
     first = tree.topLevelItem(0) if listed else None
     check("the first has attributes", first is not None and first.childCount() > 0,
           [(first.child(i).text(0), first.child(i).text(1)) for i in range(first.childCount())] if first else "")
+    band = plugin.pick_tool._band
+    check("the first of the list is shown on the map", band is not None and band.numberOfVertices() > 0,
+          band.numberOfVertices() if band is not None else "")
+    if tree.topLevelItemCount() > 1:
+        tree.setCurrentItem(tree.topLevelItem(tree.topLevelItemCount() - 1))
+        settle()
+        other = plugin.pick_tool._band
+        check("another of the list is shown in its place", other is not None and other is not band and other.numberOfVertices() > 0,
+              (listed[-1], other.numberOfVertices() if other is not None else ""))
+        picture("1-pick-highlight")
+        tree.setCurrentItem(tree.topLevelItem(0))
+        settle()
     picture("1-pick-report")
     iface.actionPan().trigger()
     settle()
-    check("another tool takes the mark of the pick away", plugin.pick_tool._marker is None and not action.isChecked())
+    check("another tool takes the mark of the pick away", plugin.pick_tool._marker is None and plugin.pick_tool._band is None and not action.isChecked())
     button = plugin.pick_panel.findChild(QToolButton, "OpenS100PickButton")
     check("the panel has the button of the tool", button is not None and button.isVisible())
     if button is not None:

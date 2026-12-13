@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 
-API_VERSION = 2
+API_VERSION = 3
 
 PALETTES = ("Day", "Dusk", "Night")
 MODES = ("base", "standard", "all")
@@ -59,6 +59,8 @@ def library():
                                  ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int)]
     lib.s100q_pick.argtypes = [view, double, double, double]
     lib.s100q_pick.restype = text
+    lib.s100q_geometry.argtypes = [view, text, text]
+    lib.s100q_geometry.restype = text
 
     work = os.path.join(tempfile.gettempdir(), "opens100-qgis")
     if not lib.s100q_set_work_directory(_utf8(work)):
@@ -163,3 +165,13 @@ class View:
         if report is None:
             raise BridgeError(_error(self._lib))
         return json.loads(report.decode("utf-8", "replace"))
+
+    def geometry(self, dataset, feature):
+        """The shape of a feature, by the "dataset" and the "id" of the pick report.
+
+        {"type": "point" | "line" | "polygon", "parts": [[[longitude, latitude], ...], ...]}.
+        """
+        shape = self._lib.s100q_geometry(self._handle, _utf8(dataset), _utf8(feature))
+        if shape is None:
+            raise BridgeError(_error(self._lib))
+        return json.loads(shape.decode("utf-8", "replace"))

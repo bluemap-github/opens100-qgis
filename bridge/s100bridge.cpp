@@ -368,6 +368,98 @@ namespace
 		}
 	}
 
+	// A position of a geometry (world coordinates) as [longitude, latitude].
+	std::string Position(double x, double y)
+	{
+		inverseProjection(x, y);
+		return "[" + Degrees(x) + "," + Degrees(y) + "]";
+	}
+
+	// The lines of a curve, one part for every curve it is made of.
+	void CurveParts(SAbstractCurve* curve, std::vector<std::string>& parts)
+	{
+		if (!curve)
+		{
+			return;
+		}
+		if (auto* composite = dynamic_cast<SCompositeCurve*>(curve))
+		{
+			for (auto* part : composite->GetCurveList())
+			{
+				CurveParts(part, parts);
+			}
+			return;
+		}
+		std::vector<std::string> positions;
+		for (int i = 0; i < curve->getNumPoint(); i++)
+		{
+			positions.push_back(Position(curve->GetX(i), curve->GetY(i)));
+		}
+		if (!positions.empty())
+		{
+			parts.push_back(Joined(positions));
+		}
+	}
+
+	// The shape of a geometry: { "type": "point" | "line" | "polygon", "parts": [ [ [lon, lat] ... ] ... ] }.
+	std::string ShapeJson(SGeometry* geometry)
+	{
+		const char* type = "";
+		std::vector<std::string> parts;
+		switch (geometry->GetType())
+		{
+		case SGeometryType::Point:
+		{
+			auto* point = static_cast<SPoint*>(geometry);
+			type = "point";
+			parts.push_back("[" + Position(point->x, point->y) + "]");
+			break;
+		}
+		case SGeometryType::MultiPoint:
+		{
+			auto* points = static_cast<SMultiPoint*>(geometry);
+			std::vector<std::string> positions;
+			for (int i = 0; i < points->GetNumPoints(); i++)
+			{
+				positions.push_back(Position(points->GetX(i), points->GetY(i)));
+			}
+			type = "point";
+			parts.push_back(Joined(positions));
+			break;
+		}
+		case SGeometryType::Curve:
+		case SGeometryType::CompositeCurve:
+			type = "line";
+			CurveParts(static_cast<SAbstractCurve*>(geometry), parts);
+			break;
+		case SGeometryType::Surface:
+		{
+			// A part is a ring: the first is the outer one.
+			auto* surface = static_cast<SSurface*>(geometry);
+			type = "polygon";
+			const int count = surface->getNumPoint();
+			for (int part = 0; part < surface->GetNumPart(); part++)
+			{
+				const int first = surface->getPart(part);
+				const int next = part + 1 < surface->GetNumPart() ? surface->getPart(part + 1) : count;
+				std::vector<std::string> positions;
+				for (int i = (std::max)(first, 0); i < next && i < count; i++)
+				{
+					positions.push_back(Position(surface->GetX(i), surface->GetY(i)));
+				}
+				if (!positions.empty())
+				{
+					parts.push_back(Joined(positions));
+				}
+			}
+			break;
+		}
+		default:
+			break;
+		}
+		return "{" + Member("type", type) + ",\"parts\":" + Joined(parts) + "}";
+	}
+
 	// Where a feature is in the list: points, then curves, then surfaces from the smallest.
 	struct PickedFeature
 	{
@@ -447,6 +539,7 @@ struct s100q_view
 	std::optional<GeoMetryLibrary::ColorTable> paletteOfCatalogues;
 	std::string contextText;
 	std::string pickText;
+	std::string shapeText;
 
 	s100q_view()
 	{
@@ -456,7 +549,7 @@ struct s100q_view
 
 int s100q_api_version(void)
 {
-	return 2;
+	return 3;
 }
 
 const char* s100q_error(void)
@@ -818,4 +911,32 @@ const char* s100q_pick(s100q_view* view, double x, double y, double tolerance)
 		return 1;
 	});
 	return done ? view->pickText.c_str() : nullptr;
+}
+
+const char* s100q_geometry(s100q_view* view, const char* dataset, const char* id)
+{
+	const int done = Guarded([&] {
+		if (!view || !dataset || !id)
+		{
+			return Fail("no view, dataset or feature");
+		}
+		auto* layers = view->app.GetLayerManager();
+		for (int index = layers->LayerCount() - 1; index >= 0; index--)
+		{
+			auto* layer = layers->GetLayer(index);
+			if (!layer || !layer->IsS100Layer() || pugi::as_utf8(layer->GetLayerName()) != dataset)
+			{
+				continue;
+			}
+			auto* object = static_cast<S100Layer*>(layer)->GetS100SpatialObject();
+			auto* feature = object ? object->GetFeatureType(std::string(id)) : nullptr;
+			if (feature && feature->geometry)
+			{
+				view->shapeText = ShapeJson(feature->geometry);
+				return 1;
+			}
+		}
+		return Fail(std::string("no feature ") + id + " with a geometry in " + dataset);
+	});
+	return done ? view->shapeText.c_str() : nullptr;
 }

@@ -211,6 +211,10 @@ class S100Layer(QgsPluginLayer):
         """The pick report (bridge.View.pick) of a point of EPSG:3857, or None with no dataset."""
         return self._view.pick(x, y, tolerance) if self._view is not None else None
 
+    def geometry(self, dataset, feature):
+        """The shape (bridge.View.geometry) of a feature of the pick report, or None with no dataset."""
+        return self._view.geometry(dataset, feature) if self._view is not None else None
+
     # QgsMapLayer.
 
     def createMapRenderer(self, context):
