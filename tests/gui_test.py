@@ -1,4 +1,4 @@
-"""The plugin in the QGIS window: the menu, adding a dataset, zooming, the palette, a project.
+"""The plugin in the QGIS window: the menu, adding a dataset, the pick report, zooming, the palette, a project.
 
 It is run by QGIS itself (--code), with the plugin directory in QGIS_PLUGINPATH:
 
@@ -19,8 +19,9 @@ import traceback
 
 import qgis.utils
 from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsProject
-from qgis.PyQt.QtCore import Qt, QTimer
-from qgis.PyQt.QtWidgets import QApplication, QFileDialog
+from qgis.PyQt.QtCore import QPoint, Qt, QTimer
+from qgis.PyQt.QtTest import QTest
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QToolButton, QTreeWidget
 from qgis.utils import iface
 
 sys.path.insert(0, os.environ["QGIS_PLUGINPATH"])
@@ -125,6 +126,42 @@ def properties(layer):
     settle()
 
 
+def pick_report(plugin):
+    """The pick report tool: chosen in the menu, a click in the middle of the map, another tool after."""
+    canvas = iface.mapCanvas()
+    action = menu_action("OpenS100", "Pick report")
+    action.trigger()
+    settle()
+    check("the pick report tool is the tool of the map", canvas.mapTool() is plugin.pick_tool and action.isChecked())
+    viewport = canvas.viewport()
+    QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     QPoint(viewport.width() // 2, viewport.height() // 2))
+    settle()
+    tree = plugin.pick_panel.findChild(QTreeWidget)
+    listed = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+    check("the panel of the pick report is shown", plugin.pick_panel.isVisible())
+    check("the click lists what is there", len(listed) > 0, listed)
+    first = tree.topLevelItem(0) if listed else None
+    check("the first has attributes", first is not None and first.childCount() > 0,
+          [(first.child(i).text(0), first.child(i).text(1)) for i in range(first.childCount())] if first else "")
+    picture("1-pick-report")
+    iface.actionPan().trigger()
+    settle()
+    check("another tool takes the mark of the pick away", plugin.pick_tool._marker is None and not action.isChecked())
+    button = plugin.pick_panel.findChild(QToolButton, "OpenS100PickButton")
+    check("the panel has the button of the tool", button is not None and button.isVisible())
+    if button is not None:
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        settle()
+        check("the button turns the tool on", canvas.mapTool() is plugin.pick_tool and button.isChecked() and action.isChecked())
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        settle()
+        check("the button turns the tool off, the tool before is back",
+              canvas.mapTool() is not plugin.pick_tool and canvas.mapTool() is not None and not button.isChecked())
+    plugin.pick_panel.hide()
+    settle()
+
+
 def run():
     from qgis.core import Qgis
     log("QGIS %s" % Qgis.QGIS_VERSION)
@@ -141,7 +178,7 @@ def run():
     iface.mainWindow().resize(1400, 900)
     settle()
 
-    for path in (["OpenS100", "Add S-100 dataset..."], ["OpenS100", "Catalogue folder..."],
+    for path in (["OpenS100", "Add S-100 dataset..."], ["OpenS100", "Pick report"], ["OpenS100", "Catalogue folder..."],
                  ["OpenS100", "Palette", "Night"], ["OpenS100", "Display mode", "base"], ["OpenS100", "Texts"]):
         check("menu " + " > ".join(path), menu_action(*path) is not None)
 
@@ -184,6 +221,7 @@ def run():
     iface.layerTreeView().grab().save(os.path.join(OUT, "1-layer-tree.png"))
     properties(layer)
     check("the map shows the chart", colours > 8, "%d colours" % colours)
+    pick_report(plugin)
 
     started = time.time()
     canvas.zoomByFactor(0.25)
@@ -237,6 +275,7 @@ def run():
     settle()
     qgis.utils.unloadPlugin(NAME)
     check("the menu is gone", menu_action("OpenS100") is None)
+    check("the panel of the pick report is gone", plugin.pick_panel is None)
     settle()
 
     for tag, level, text in messages:

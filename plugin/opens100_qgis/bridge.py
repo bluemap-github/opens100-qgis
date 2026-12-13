@@ -1,10 +1,11 @@
 """The OpenS100 view (bin/s100bridge.dll) for Python. Nothing of QGIS or Qt is used here."""
 import ctypes
+import json
 import os
 import sys
 import tempfile
 
-API_VERSION = 1
+API_VERSION = 2
 
 PALETTES = ("Day", "Dusk", "Night")
 MODES = ("base", "standard", "all")
@@ -37,6 +38,10 @@ def library():
     double = ctypes.c_double
     out = ctypes.POINTER(ctypes.c_double)
     lib.s100q_api_version.restype = ctypes.c_int
+    # Before the functions are named: an older bridge does not have them all.
+    if lib.s100q_api_version() != API_VERSION:
+        raise BridgeError("the bridge in %s is version %d, the plugin needs %d: build it again"
+                          % (path, lib.s100q_api_version(), API_VERSION))
     lib.s100q_error.restype = text
     lib.s100q_set_work_directory.argtypes = [text]
     lib.s100q_open.restype = view
@@ -52,10 +57,9 @@ def library():
     lib.s100q_set_display.argtypes = [view, text, text]
     lib.s100q_render.argtypes = [view, double, double, double, double, ctypes.c_int, ctypes.c_int, double,
                                  ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int)]
+    lib.s100q_pick.argtypes = [view, double, double, double]
+    lib.s100q_pick.restype = text
 
-    if lib.s100q_api_version() != API_VERSION:
-        raise BridgeError("the bridge in %s is version %d, the plugin needs %d"
-                          % (path, lib.s100q_api_version(), API_VERSION))
     work = os.path.join(tempfile.gettempdir(), "opens100-qgis")
     if not lib.s100q_set_work_directory(_utf8(work)):
         raise BridgeError(_error(lib))
@@ -148,3 +152,14 @@ class View:
         pixels = ctypes.create_string_buffer(width * height * 4)
         scale = self.render_into(ctypes.addressof(pixels), width * 4, extent, width, height, dots_per_inch)
         return pixels.raw, scale
+
+    def pick(self, x, y, tolerance=0.0):
+        """The pick report of a point of EPSG:3857, as s100bridge.h says it.
+
+        A dictionary with "longitude", "latitude", "features" (those within tolerance of the
+        point, with their attributes) and "coverages" (the values of the grids under it).
+        """
+        report = self._lib.s100q_pick(self._handle, float(x), float(y), float(tolerance))
+        if report is None:
+            raise BridgeError(_error(self._lib))
+        return json.loads(report.decode("utf-8", "replace"))

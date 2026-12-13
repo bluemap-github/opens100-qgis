@@ -207,6 +207,10 @@ class S100Layer(QgsPluginLayer):
         self._context[name] = str(value)
         self.triggerRepaint()
 
+    def pick(self, x, y, tolerance):
+        """The pick report (bridge.View.pick) of a point of EPSG:3857, or None with no dataset."""
+        return self._view.pick(x, y, tolerance) if self._view is not None else None
+
     # QgsMapLayer.
 
     def createMapRenderer(self, context):

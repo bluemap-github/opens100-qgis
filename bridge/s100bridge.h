@@ -85,6 +85,25 @@ S100Q_API int s100q_set_display(s100q_view* view, const char* name, const char* 
 S100Q_API int s100q_render(s100q_view* view, double xmin, double ymin, double xmax, double ymax,
 	int width, int height, double dots_per_inch, uint8_t* pixels, size_t row_bytes, int* scale);
 
+/* The pick report of a point (EPSG:3857, metres): the features of the datasets of the view that
+ * are within tolerance metres of it (a surface: that holds it), and the values of the grids
+ * under it. The text is JSON and holds until the next pick of the view; null when the pick
+ * failed.
+ *
+ *   { "longitude": degrees, "latitude": degrees,
+ *     "features":  [ { "dataset", "product", "id", "code", "name", "geometry",
+ *                      "attributes":   [ attribute ... ],
+ *                      "information":  [ { "association", "role", "id", "code", "name", "attributes" } ... ],
+ *                      "associations": [ { "association", "role", "id", "code", "name" } ... ] } ... ],
+ *     "coverages": [ { "dataset", "product", "title", "rows": [ [ name, value ] ... ] } ... ] }
+ *
+ * An attribute is { "code", "name", "value", "label" } (label: the listed value of an
+ * enumeration; with "unknown": true and no value when the dataset says the value is not known)
+ * or, when it is complex, { "code", "name", "attributes": [ attribute ... ] }. The
+ * names are those of the feature catalogue. The features are listed points first, then curves,
+ * then surfaces from the smallest. */
+S100Q_API const char* s100q_pick(s100q_view* view, double x, double y, double tolerance);
+
 #ifdef __cplusplus
 }
 #endif

@@ -9,6 +9,7 @@ from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMenu
 from . import catalogues
 from .bridge import MODES, PALETTES, BridgeError
 from .layer import ICON, LOG, S100Layer, S100LayerType
+from .pick import PickPanel, PickTool
 
 MENU = "&OpenS100"
 SETTING_ROOT = "opens100/catalogueRoot"
@@ -21,8 +22,12 @@ class OpenS100Plugin:
     def __init__(self, iface):
         self.iface = iface
         self.layer_type = None
+        self.tools = []
         self.actions = []
         self.menus = []
+        self.pick_panel = None
+        self.pick_tool = None
+        self.tool_before = None
 
     # QGIS.
 
@@ -35,10 +40,23 @@ class OpenS100Plugin:
         add.triggered.connect(self.add_datasets)
         root = QAction("Catalogue folder...", window)
         root.triggered.connect(self.choose_catalogue_root)
-        self.actions = [add, root]
+        pick = QAction(QgsApplication.getThemeIcon("/mActionIdentify.svg"), "Pick report", window)
+        pick.setCheckable(True)
+        pick.setToolTip("Pick report: the features and the grid values of the S-100 layers at a click")
+        pick.triggered.connect(self.start_pick)
+        self.actions = [add, pick, root]
         for action in self.actions:
             self.iface.addPluginToMenu(MENU, action)
-        self.iface.addToolBarIcon(add)
+        self.tools = [add, pick]
+        for action in self.tools:
+            self.iface.addToolBarIcon(action)
+
+        self.pick_panel = PickPanel(window, pick)
+        self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.pick_panel)
+        self.pick_panel.hide()
+        self.pick_tool = PickTool(self.iface.mapCanvas(), self.pick_panel, self._warn)
+        # The map checks the action while the tool is the one of the map.
+        self.pick_tool.setAction(pick)
 
         # A product the plugin has several versions of the catalogues of: which one draws.
         for product in catalogues.bundled_products():
@@ -58,10 +76,20 @@ class OpenS100Plugin:
     def unload(self):
         for action in self.actions:
             self.iface.removePluginMenu(MENU, action)
-        if self.actions:
-            self.iface.removeToolBarIcon(self.actions[0])
+        for action in self.tools:
+            self.iface.removeToolBarIcon(action)
+        self.tools = []
         self.actions = []
         self.menus = []
+        if self.pick_tool is not None:
+            self.pick_tool.clear()
+            self.iface.mapCanvas().unsetMapTool(self.pick_tool)
+            self.pick_tool = None
+            self.tool_before = None
+        if self.pick_panel is not None:
+            self.iface.removeDockWidget(self.pick_panel)
+            self.pick_panel.deleteLater()
+            self.pick_panel = None
         if self.layer_type is not None:
             QgsApplication.pluginLayerRegistry().removePluginLayerType(S100Layer.LAYER_TYPE)
             self.layer_type = None
@@ -115,6 +143,22 @@ class OpenS100Plugin:
                 self._say("%s: S-%s %s" % (layer.name(), product, chosen.version))
             except BridgeError as error:
                 self._warn("%s: %s" % (layer.name(), error))
+
+    def start_pick(self, on=True):
+        """The pick report tool as the tool of the map; off, the tool there was before it."""
+        canvas = self.iface.mapCanvas()
+        if on:
+            if canvas.mapTool() is not self.pick_tool:
+                self.tool_before = canvas.mapTool()
+            canvas.setMapTool(self.pick_tool)
+        elif canvas.mapTool() is self.pick_tool:
+            before, self.tool_before = self.tool_before, None
+            try:
+                if before is None:
+                    raise RuntimeError("no tool before")
+                canvas.setMapTool(before)
+            except RuntimeError:   # there was none, or QGIS has deleted it
+                self.iface.actionPan().trigger()
 
     def layers(self):
         return [layer for layer in QgsProject.instance().mapLayers().values() if isinstance(layer, S100Layer)]

@@ -1,7 +1,15 @@
 // s100bridge: the OpenS100 view behind a C interface (s100bridge.h).
 #include "s100bridge.h"
 
+#include <FeatureCatalog/FeatureCatalogue.h>
+#include <GISLibrary/CoverageDataset.h>
 #include <GISLibrary/GISLibrary.h>
+#include <GISLibrary/Layer.h>
+#include <GISLibrary/LayerManager.h>
+#include <GISLibrary/S100Layer.h>
+#include <GISLibrary/S100SpatialObject.h>
+#include <GISLibrary/SGeometricFuc.h>
+#include <GISLibrary/SMultiPoint.h>
 #include <GISLibrary/SkiaViewFrame.h>
 #include <GeoMetryLibrary/ENCCommon.h>
 #include <GeoMetryLibrary/GeoCommonFuc.h>
@@ -10,6 +18,7 @@
 #include <PortrayalCatalogue/PortrayalCatalogue.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -177,6 +186,254 @@ namespace
 		lastError = std::move(message);
 		return 0;
 	}
+
+	// The pick report, written as JSON.
+
+	// The value of an attribute whose value is not known (unknownAttributeValueString of the
+	// portrayal rules).
+	constexpr const char* kUnknownValue = "13BD40516CF742E886D5B4125DBB89742A043D0050E44B568CBB1FDDA8B464FF";
+
+	std::string Quoted(const std::string& text)
+	{
+		std::string quoted = "\"";
+		for (const char character : text)
+		{
+			const auto byte = static_cast<unsigned char>(character);
+			switch (character)
+			{
+			case '"': quoted += "\\\""; break;
+			case '\\': quoted += "\\\\"; break;
+			case '\n': quoted += "\\n"; break;
+			case '\r': quoted += "\\r"; break;
+			case '\t': quoted += "\\t"; break;
+			default:
+				if (byte < 0x20)
+				{
+					char escape[8];
+					std::snprintf(escape, sizeof escape, "\\u%04x", byte);
+					quoted += escape;
+				}
+				else
+				{
+					quoted += character;
+				}
+			}
+		}
+		return quoted + "\"";
+	}
+
+	std::string Member(const char* name, const std::string& value)
+	{
+		return Quoted(name) + ":" + Quoted(value);
+	}
+
+	std::string Degrees(double value)
+	{
+		char text[32];
+		std::snprintf(text, sizeof text, "%.7f", value);
+		return text;
+	}
+
+	std::string Joined(const std::vector<std::string>& items)
+	{
+		std::string joined = "[";
+		for (std::size_t i = 0; i < items.size(); i++)
+		{
+			joined += (i ? "," : "") + items[i];
+		}
+		return joined + "]";
+	}
+
+	// An attribute of a feature or an information type, with the names of the feature catalogue.
+	std::string AttributeJson(GF::ThematicAttributeType* attribute, FeatureCatalogue* catalogue)
+	{
+		const std::string code = attribute->GetCode();
+		if (attribute->IsSimple())
+		{
+			std::string value = attribute->GetValue();
+			// What a dataset has for a value that is not known, as the portrayal rules are given it.
+			const bool unknown = value == kUnknownValue;
+			if (unknown)
+			{
+				value.clear();
+			}
+			std::string name;
+			std::string label;
+			if (auto* described = catalogue ? catalogue->GetSimpleAttribute(code) : nullptr)
+			{
+				name = described->GetName();
+				if (described->GetValueType() == FCD::S100_CD_AttributeValueType::enumeration && !value.empty())
+				{
+					char* end = nullptr;
+					const long listed = std::strtol(value.c_str(), &end, 10);
+					if (end && *end == 0)
+					{
+						if (auto* entry = described->GetListedValue(static_cast<int>(listed)))
+						{
+							label = entry->GetLabel();
+						}
+					}
+				}
+			}
+			return "{" + Member("code", code) + "," + Member("name", name) + "," + Member("value", value)
+				+ "," + Member("label", label) + (unknown ? ",\"unknown\":true" : "") + "}";
+		}
+
+		std::string name;
+		if (auto* described = catalogue ? catalogue->GetComplexAttribute(code) : nullptr)
+		{
+			name = described->GetName();
+		}
+		std::vector<std::string> carried;
+		if (auto* complex = dynamic_cast<GF::ComplexAttributeType*>(attribute))
+		{
+			for (int i = 0; i < complex->GetSubAttributeCount(); i++)
+			{
+				if (auto* sub = complex->GetSubAttribute(i))
+				{
+					carried.push_back(AttributeJson(sub, catalogue));
+				}
+			}
+		}
+		return "{" + Member("code", code) + "," + Member("name", name) + ",\"attributes\":" + Joined(carried) + "}";
+	}
+
+	std::string AttributesJson(GF::ObjectType* object, FeatureCatalogue* catalogue)
+	{
+		std::vector<std::string> attributes;
+		for (int i = 0; i < object->GetAttributeCount(); i++)
+		{
+			if (auto* attribute = object->GetAttribute(i))
+			{
+				attributes.push_back(AttributeJson(attribute, catalogue));
+			}
+		}
+		return Joined(attributes);
+	}
+
+	const char* GeometryName(SGeometryType type)
+	{
+		switch (type)
+		{
+		case SGeometryType::Point: return "Point";
+		case SGeometryType::MultiPoint: return "MultiPoint";
+		case SGeometryType::Curve: return "Curve";
+		case SGeometryType::CompositeCurve: return "CompositeCurve";
+		case SGeometryType::Surface: return "Surface";
+		case SGeometryType::Coverage: return "Coverage";
+		default: return "";
+		}
+	}
+
+	// Whether the geometry is at the point: in the box about it, or a surface that holds it.
+	bool Picked(SGeometry* geometry, MBR& box, double x, double y)
+	{
+		if (!MBR::CheckOverlap(box, geometry->m_mbr))
+		{
+			return false;
+		}
+		switch (geometry->GetType())
+		{
+		case SGeometryType::Point:
+		{
+			auto* point = static_cast<SPoint*>(geometry);
+			return box.PtInMBR(point->x, point->y);
+		}
+		case SGeometryType::MultiPoint:
+		{
+			auto* points = static_cast<SMultiPoint*>(geometry);
+			for (int i = 0; i < points->GetNumPoints(); i++)
+			{
+				if (box.PtInMBR(points->GetX(i), points->GetY(i)))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		case SGeometryType::Curve:
+		{
+			SSurface area(&box);
+			return SGeometricFuc::overlap(static_cast<SCurve*>(geometry), &area) == 1;
+		}
+		case SGeometryType::CompositeCurve:
+		{
+			SSurface area(&box);
+			return SGeometricFuc::overlap(static_cast<SCompositeCurve*>(geometry), &area) == 1;
+		}
+		case SGeometryType::Surface:
+			return SGeometricFuc::inside(x, y, static_cast<SSurface*>(geometry)) == 1;
+		default:
+			return false;
+		}
+	}
+
+	// Where a feature is in the list: points, then curves, then surfaces from the smallest.
+	struct PickedFeature
+	{
+		int rank = 0;
+		double area = 0;
+		std::string json;
+	};
+
+	std::string FeatureJson(S100SpatialObject* dataset, GF::FeatureType* feature, FeatureCatalogue* catalogue,
+		const std::string& datasetName)
+	{
+		const std::string id = feature->GetID();
+		std::string code = pugi::as_utf8(dataset->GetFeatureTypeCodeByID(id));
+		if (code.empty())
+		{
+			code = feature->GetCode();
+		}
+		std::string name;
+		if (auto* described = catalogue ? catalogue->GetFeatureType(code) : nullptr)
+		{
+			name = described->GetName();
+		}
+
+		std::vector<std::string> information;
+		for (int i = 0; i < feature->GetInformationRelationCount(); i++)
+		{
+			auto relation = feature->getInformationAssociation(i);
+			const std::string target = relation.GetInformationID();
+			std::string targetCode = pugi::as_utf8(dataset->GetInformationTypeCodeByID(target));
+			std::string targetName;
+			std::string attributes = "[]";
+			if (auto* described = catalogue && !targetCode.empty() ? catalogue->GetInformationType(targetCode) : nullptr)
+			{
+				targetName = described->GetName();
+			}
+			if (auto* record = dataset->GetInformationType(target))
+			{
+				attributes = AttributesJson(record, catalogue);
+			}
+			information.push_back("{" + Member("association", relation.GetCode()) + "," + Member("role", relation.GetRole())
+				+ "," + Member("id", target) + "," + Member("code", targetCode) + "," + Member("name", targetName)
+				+ ",\"attributes\":" + attributes + "}");
+		}
+
+		std::vector<std::string> associations;
+		for (int i = 0; i < feature->GetFeatureRelationCount(); i++)
+		{
+			auto relation = feature->getFeatureAssociation(i);
+			const std::string target = relation.GetFeatureID();
+			const std::string targetCode = pugi::as_utf8(dataset->GetFeatureTypeCodeByID(target));
+			std::string targetName;
+			if (auto* described = catalogue && !targetCode.empty() ? catalogue->GetFeatureType(targetCode) : nullptr)
+			{
+				targetName = described->GetName();
+			}
+			associations.push_back("{" + Member("association", relation.GetCode()) + "," + Member("role", relation.GetRole())
+				+ "," + Member("id", target) + "," + Member("code", targetCode) + "," + Member("name", targetName) + "}");
+		}
+
+		return "{" + Member("dataset", datasetName) + ",\"product\":" + std::to_string(dataset->GetProductNumber())
+			+ "," + Member("id", id) + "," + Member("code", code) + "," + Member("name", name)
+			+ "," + Member("geometry", GeometryName(feature->geometry->GetType()))
+			+ ",\"attributes\":" + AttributesJson(feature, catalogue)
+			+ ",\"information\":" + Joined(information)
+			+ ",\"associations\":" + Joined(associations) + "}";
+	}
 }
 
 struct s100q_view
@@ -189,6 +446,7 @@ struct s100q_view
 	Display display = Defaults();
 	std::optional<GeoMetryLibrary::ColorTable> paletteOfCatalogues;
 	std::string contextText;
+	std::string pickText;
 
 	s100q_view()
 	{
@@ -198,7 +456,7 @@ struct s100q_view
 
 int s100q_api_version(void)
 {
-	return 1;
+	return 2;
 }
 
 const char* s100q_error(void)
@@ -470,4 +728,94 @@ int s100q_render(s100q_view* view, double xmin, double ymin, double xmax, double
 		}
 		return 1;
 	});
+}
+
+const char* s100q_pick(s100q_view* view, double x, double y, double tolerance)
+{
+	const int done = Guarded([&] {
+		if (!view)
+		{
+			return Fail("no view");
+		}
+		// World coordinates: radians of the sphere.
+		const double worldX = x / kRadius;
+		const double worldY = y / kRadius;
+		const double reach = (std::max)(tolerance, 0.0) / kRadius;
+		MBR box(worldX - reach, worldY - reach, worldX + reach, worldY + reach);
+		double longitude = worldX;
+		double latitude = worldY;
+		inverseProjection(longitude, latitude);
+
+		std::vector<PickedFeature> features;
+		std::vector<std::string> coverages;
+		auto* layers = view->app.GetLayerManager();
+		// From the topmost dataset down.
+		for (int index = layers->LayerCount() - 1; index >= 0; index--)
+		{
+			auto* layer = layers->GetLayer(index);
+			if (!layer || !layer->IsS100Layer())
+			{
+				continue;
+			}
+			auto* dataset = static_cast<S100Layer*>(layer)->GetS100SpatialObject();
+			if (!dataset)
+			{
+				continue;
+			}
+			const std::string datasetName = pugi::as_utf8(layer->GetLayerName());
+
+			if (auto* coverage = dynamic_cast<GISLibrary::CoverageDataset*>(dataset))
+			{
+				// A grid has no features to list: its values under the point.
+				if (const auto section = coverage->PickAt({ .lon = longitude, .lat = latitude }))
+				{
+					std::vector<std::string> rows;
+					for (const auto& [name, value] : section->rows)
+					{
+						rows.push_back("[" + Quoted(name) + "," + Quoted(value) + "]");
+					}
+					coverages.push_back("{" + Member("dataset", section->dataset) + "," + Member("product", section->product)
+						+ "," + Member("title", section->title) + ",\"rows\":" + Joined(rows) + "}");
+				}
+				continue;
+			}
+
+			auto* catalogue = static_cast<S100Layer*>(layer)->GetFC();
+			const std::size_t first = features.size();
+			for (int i = 0; i < dataset->GetFeatureCount(); i++)
+			{
+				auto* feature = dataset->GetFeatureTypeByIndex(i);
+				if (!feature || !feature->geometry || !Picked(feature->geometry, box, worldX, worldY))
+				{
+					continue;
+				}
+				PickedFeature picked;
+				switch (feature->geometry->GetType())
+				{
+				case SGeometryType::Point:
+				case SGeometryType::MultiPoint: picked.rank = 0; break;
+				case SGeometryType::Surface: picked.rank = 2; break;
+				default: picked.rank = 1; break;
+				}
+				const MBR& range = feature->geometry->m_mbr;
+				picked.area = (range.xmax - range.xmin) * (range.ymax - range.ymin);
+				picked.json = FeatureJson(dataset, feature, catalogue, datasetName);
+				features.push_back(std::move(picked));
+			}
+			std::stable_sort(features.begin() + static_cast<std::ptrdiff_t>(first), features.end(),
+				[](const PickedFeature& a, const PickedFeature& b) {
+					return a.rank != b.rank ? a.rank < b.rank : (a.rank == 2 && a.area < b.area);
+				});
+		}
+
+		std::vector<std::string> listed;
+		for (auto& feature : features)
+		{
+			listed.push_back(std::move(feature.json));
+		}
+		view->pickText = "{\"longitude\":" + Degrees(longitude) + ",\"latitude\":" + Degrees(latitude)
+			+ ",\"features\":" + Joined(listed) + ",\"coverages\":" + Joined(coverages) + "}";
+		return 1;
+	});
+	return done ? view->pickText.c_str() : nullptr;
 }

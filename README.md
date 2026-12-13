@@ -37,6 +37,11 @@ again:
 
 ![The context parameters of the S-101 portrayal catalogue](docs/images/properties-context.png)
 
+**The pick report.** With the tool *Pick report*, a click on the map lists what the S-100 layers
+have there, the topmost layer first: the features with their attributes (the names of the feature
+catalogue, an enumeration with its listed value), the information types and the features they
+are associated with; for a grid (S-102, S-104, S-111) the values under the point.
+
 **Catalogues that come with the plugin.** S-101 (2.1.0 and 2.0.0), S-102, S-104, S-111, S-124,
 S-128 and S-129, as published in the IHO registry; an S-101 cell is drawn with the catalogues
 of its edition. See [Catalogues](#catalogues).
@@ -54,6 +59,9 @@ Install Plugins > Install from ZIP*, then:
 2. For a product the plugin has no catalogues of, it asks once for a folder with `FC` and `PC`
    (laid out as OpenS100's `ProgramData`).
 3. Right-click the layer > *Properties...* for the display and the context parameters.
+4. *Plugins > OpenS100 > Pick report* (also in the toolbar, and the *Pick report* button of the
+   panel turns the tool on and off), then click on the map: the panel
+   *S-100 pick report* lists what is there.
 
 No archive is published yet: it is made with `tools/package.py`, see
 [The archive QGIS installs](#the-archive-qgis-installs).
@@ -64,13 +72,17 @@ No archive is published yet: it is made with `tools/package.py`, see
 bridge/                 s100bridge.dll: the OpenS100 view behind a C interface (s100bridge.h)
 plugin/opens100_qgis/   the QGIS plugin (Python); it loads bin/s100bridge.dll with ctypes
 tools/                  fetch_catalogues.py, package.py
-tests/                  render_test.py (no QGIS), qgis_test.py (a QGIS map job, no window)
+tests/                  render_test.py, pick_test.py (no QGIS), qgis_test.py (a QGIS map job, no window)
 ```
 
 A dataset is one layer (`QgsPluginLayer`). When the map is drawn the layer asks the bridge for a
 picture of the range and the pixels of the map; OpenS100 runs the portrayal (Lua rules for S-101,
 XSLT for the others) and draws with Skia. This is the *raster mode*: the picture is the one the
 OpenS100 viewer draws.
+
+The pick report is asked of the bridge for a point of EPSG:3857 and comes as JSON
+(`s100q_pick` in `s100bridge.h`): the bridge looks through the features of the datasets, as the
+OpenS100 viewer does, and reads the names in the feature catalogue.
 
 The *vector mode* (the drawing instructions turned into QGIS vector layers and symbols, chosen by
 the user a layer) is not written yet.
@@ -142,13 +154,19 @@ With no QGIS:
 python tests\render_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000 tests\out\cell.png
 ```
 
-As a layer of a QGIS map, with no window:
+The pick report of the middle of a dataset, or of a position (`--at <longitude> <latitude>`):
+
+```powershell
+python tests\pick_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000
+```
+
+As a layer of a QGIS map, with no window (the picture, then the pick report of its middle):
 
 ```powershell
 & "C:\Program Files\QGIS 4.0.0\bin\python-qgis.bat" tests\qgis_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000 tests\out\qgis.png
 ```
 
-In the QGIS window, driven by a script (the menu, zooming, the palettes, a project saved and
+In the QGIS window, driven by a script (the menu, the pick report, zooming, the palettes, a project saved and
 read again; it uses an empty profile and writes pictures of the window to `tests\out`):
 
 ```powershell
@@ -171,7 +189,9 @@ directory with `FC` and `PC`, laid out as OpenS100's `ProgramData`.
   of a GML dataset.
 - The display settings of OpenS100 are those of the process, so the bridge draws one layer at a
   time.
-- There is no feature information tool yet.
+- The pick report lists the features of the dataset at the point, also those the display
+  category or their scale minimum hide; the feature picked is not marked on the map. A point or
+  a line is picked within 5 pixels of the click.
 
 ## Licence
 

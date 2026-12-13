@@ -5,7 +5,8 @@ Run with the Python of QGIS:
     "C:\\Program Files\\QGIS 4.0.0\\bin\\python-qgis.bat" tests/qgis_test.py <catalogue root> <dataset> <picture.png>
                                                           [--crs EPSG:4326] [--palette Night]
 
-It goes the way the map canvas goes: the layer makes its renderer and a map job runs it.
+It goes the way the map canvas goes: the layer makes its renderer and a map job runs it. Then the
+pick report tool is asked for the middle of the map, and the panel lists what it gives.
 """
 import argparse
 import os
@@ -23,12 +24,15 @@ from qgis.core import (  # noqa: E402
     QgsProject,
     QgsReadWriteContext,
 )
+from qgis.gui import QgsMapCanvas  # noqa: E402
 from qgis.PyQt.QtCore import QSize  # noqa: E402
 from qgis.PyQt.QtGui import QColor  # noqa: E402
+from qgis.PyQt.QtWidgets import QLabel, QTreeWidget  # noqa: E402
 from qgis.PyQt.QtXml import QDomDocument  # noqa: E402
 
 from opens100_qgis import catalogues  # noqa: E402
 from opens100_qgis.layer import S100Layer, S100LayerType  # noqa: E402
+from opens100_qgis.pick import PickPanel, PickTool  # noqa: E402
 
 
 def main():
@@ -42,7 +46,8 @@ def main():
     parser.add_argument("--version", default="")
     arguments = parser.parse_args()
 
-    application = QgsApplication([], False)
+    # With the widgets of Qt: the panel of the pick report is one.
+    application = QgsApplication([], True)
     application.initQgis()
     layer_type = S100LayerType()
     QgsApplication.pluginLayerRegistry().addPluginLayerType(layer_type)
@@ -85,14 +90,31 @@ def main():
     again = S100Layer()
     again.readXml(element, QgsReadWriteContext())
 
+    # The pick report of the middle of the map, as a click there with the tool.
+    canvas = QgsMapCanvas()
+    canvas.resize(*arguments.size)
+    canvas.setDestinationCrs(crs)
+    canvas.setLayers([layer])
+    canvas.setExtent(settings.visibleExtent())
+    panel = PickPanel()
+    warnings = []
+    tool = PickTool(canvas, panel, warnings.append)
+    reports = tool.reports(settings.visibleExtent().center())
+    panel.show_reports(reports)
+    tree = panel.findChild(QTreeWidget)
+    listed = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+
     print("layer:    %s, valid %s, extent %s" % (layer.name(), layer.isValid(), layer.extent().toString(1)))
     print("map:      %s, scale 1:%d, extent %s" % (crs.authid(), settings.scale(), settings.visibleExtent().toString(4)))
     print("errors:   %s" % [error for error in job.errors()])
     print("read back: valid %s, palette %s" % (again.isValid(), again.display("palette")))
     print("picture:  %s" % arguments.picture)
+    print("pick:     %s" % panel.findChild(QLabel).text())
+    print("          %s" % listed)
+    print("          warnings %s" % warnings)
 
     QgsProject.instance().removeAllMapLayers()
-    del again, layer
+    del tool, panel, canvas, again, layer
     application.exitQgis()
 
 
