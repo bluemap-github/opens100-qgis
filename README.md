@@ -52,8 +52,9 @@ navigation. `docs/pictures.py` takes them.
 
 ## Using it
 
-Install the archive of the plugin (`opens100_qgis-<version>.zip`) with *Plugins > Manage and
-Install Plugins > Install from ZIP*, then:
+Download the archive of the plugin (`opens100_qgis-<version>.zip`) from the
+[releases](https://github.com/bluemap-github/opens100-qgis/releases) and install it with
+*Plugins > Manage and Install Plugins > Install from ZIP* (Windows, 64-bit), then:
 
 1. *Plugins > OpenS100 > Add S-100 dataset...* and choose a dataset (`.000`, `.gml`, `.h5`).
    Its name begins with the number of its product (`101...`).
@@ -65,7 +66,7 @@ Install Plugins > Install from ZIP*, then:
    *S-100 pick report* lists what is there, and the feature chosen in the list is shown on
    the map in magenta.
 
-No archive is published yet: it is made with `tools/package.py`, see
+The archive is made with `tools/package.py`, see
 [The archive QGIS installs](#the-archive-qgis-installs).
 
 ## How it is made
@@ -133,7 +134,8 @@ python tools\package.py
 ```
 
 writes `dist\opens100_qgis-<version>.zip` (the plugin, the bridge and the catalogues), for
-*Plugins > Manage and Install Plugins > Install from ZIP*.
+*Plugins > Manage and Install Plugins > Install from ZIP*. It is what a release has: the tag is
+`v<version>`, with the version of `metadata.txt`.
 
 ## Building the bridge
 
