@@ -272,6 +272,29 @@ def run():
     QgsProject.instance().setCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
     canvas.zoomToFullExtent()
 
+    # The vector mode: the same dataset as layers QGIS draws, in a group of the layer tree.
+    if catalogues.product_of(DATASET) == "101":
+        check("menu OpenS100 > Add S-100 dataset as vector layers...",
+              menu_action("OpenS100", "Add S-100 dataset as vector layers...") is not None)
+        started = time.time()
+        menu_action("OpenS100", "Add S-100 dataset as vector layers...").trigger()
+        tree = QgsProject.instance().layerTreeRoot()
+        group = tree.findGroup(os.path.splitext(os.path.basename(DATASET))[0])
+        vectors = [node.layer() for node in group.findLayers()] if group is not None else []
+        kinds = [made.customProperty("opens100/vector") for made in vectors]
+        check("the vector layers are in a group, the texts over the others",
+              kinds[:1] == ["text"] and kinds[-1:] == ["area"] and len(kinds) >= 3, kinds)
+        check("the vector layers have rows", vectors and all(made.featureCount() > 0 for made in vectors),
+              [made.featureCount() for made in vectors])
+        tree.findLayer(layer.id()).setItemVisibilityChecked(False)
+        colours = picture("9-vector")
+        log("     vector layers added and drawn in %d ms" % ((time.time() - started) * 1000))
+        check("the map shows the chart as vectors", colours > 8, "%d colours" % colours)
+        QgsProject.instance().removeMapLayers([made.id() for made in vectors])
+        tree.removeChildNode(group)
+        tree.findLayer(layer.id()).setItemVisibilityChecked(True)
+        settle()
+
     # A project: saved, closed, opened again.
     project = os.path.join(OUT, "project.qgz")
     check("the project is saved", QgsProject.instance().write(project))

@@ -3,11 +3,18 @@
 
 #include <FeatureCatalog/FeatureCatalogue.h>
 #include <GISLibrary/CoverageDataset.h>
+#include <GISLibrary/DisplayListJson.h>
 #include <GISLibrary/GISLibrary.h>
 #include <GISLibrary/Layer.h>
 #include <GISLibrary/LayerManager.h>
+#include <GISLibrary/PCOutputSchemaManager.h>
 #include <GISLibrary/S100Layer.h>
 #include <GISLibrary/S100SpatialObject.h>
+#include <GISLibrary/SENC_DisplayList.h>
+#include <GISLibrary/SENC_Instruction.h>
+#include <GISLibrary/SENC_PointInstruction.h>
+#include <GISLibrary/SENC_SpatialReference.h>
+#include <GISLibrary/SENC_VectorPoint.h>
 #include <GISLibrary/SGeometricFuc.h>
 #include <GISLibrary/SMultiPoint.h>
 #include <GISLibrary/SkiaViewFrame.h>
@@ -22,6 +29,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -460,6 +468,149 @@ namespace
 		return "{" + Member("type", type) + ",\"parts\":" + Joined(parts) + "}";
 	}
 
+	// The curves of the dataset a geometry is made of.
+	std::list<SCurve*> CurvesOf(SGeometry* geometry)
+	{
+		std::list<SCurve*> curves;
+		switch (geometry->GetType())
+		{
+		case SGeometryType::Surface:
+			static_cast<SSurface*>(geometry)->GetCurveList(curves);
+			break;
+		case SGeometryType::CompositeCurve:
+			static_cast<SCompositeCurve*>(geometry)->GetCurveList(curves);
+			break;
+		case SGeometryType::Curve:
+			curves.push_back(static_cast<SCurve*>(geometry));
+			break;
+		default:
+			break;
+		}
+		return curves;
+	}
+
+	// The curves of the instruction that say which curves of the feature it is for.
+	std::vector<SCurve*> ReferredCurves(SENC_Instruction& instruction, const std::list<SCurve*>& curves)
+	{
+		std::vector<SCurve*> referred;
+		for (const auto* reference : instruction.spatialReference)
+		{
+			if (reference->RCNM != 120)
+			{
+				continue;
+			}
+			for (auto* curve : curves)
+			{
+				if (curve && static_cast<unsigned int>(curve->GetRCID()) == reference->reference)
+				{
+					referred.push_back(curve);
+					break;
+				}
+			}
+		}
+		return referred;
+	}
+
+	// What a line instruction draws, as OpenS100's painter chooses it: the curves it refers to, or
+	// all the curves of the feature (the boundary of a surface); a masked curve is not drawn.
+	std::string LineShape(SENC_Instruction& instruction, SGeometry* geometry)
+	{
+		const auto curves = CurvesOf(geometry);
+		std::vector<SCurve*> drawn;
+		if (geometry->GetType() == SGeometryType::Curve || instruction.spatialReference.empty())
+		{
+			drawn.assign(curves.begin(), curves.end());
+		}
+		else
+		{
+			drawn = ReferredCurves(instruction, curves);
+		}
+		std::vector<std::string> parts;
+		for (auto* curve : drawn)
+		{
+			if (curve && !curve->GetMasking())
+			{
+				CurveParts(curve, parts);
+			}
+		}
+		return "{" + Member("type", "line") + ",\"parts\":" + Joined(parts) + "}";
+	}
+
+	// Where a point or a text instruction is drawn, as SENC_PointInstruction::GetDrawPoints and
+	// SENC_TextInstruction::GetDrawPoints choose it: the middle of the curves it refers to, the
+	// point given with it, the points of the feature or the one point OpenS100 has for a curve
+	// or a surface.
+	std::string PlaceShape(SENC_Instruction& instruction, SGeometry* geometry, bool text)
+	{
+		std::vector<std::string> positions;
+		const bool surfaceOrComposite = geometry->GetType() == SGeometryType::Surface
+			|| geometry->GetType() == SGeometryType::CompositeCurve;
+		if (!instruction.spatialReference.empty() && surfaceOrComposite)
+		{
+			for (auto* curve : ReferredCurves(instruction, CurvesOf(geometry)))
+			{
+				auto middle = curve->getCenterPoint();
+				positions.push_back(Position(middle.GetX(), middle.GetY()));
+			}
+		}
+		if (!text || instruction.spatialReference.empty())
+		{
+			auto* point = text ? nullptr : static_cast<SENC_PointInstruction&>(instruction).vectorPoint;
+			if (point)
+			{
+				// Given in degrees.
+				positions.push_back("[" + Degrees(point->GetX()) + "," + Degrees(point->GetY()) + "]");
+			}
+			else if (geometry->GetType() == SGeometryType::MultiPoint && !text)
+			{
+				auto* points = static_cast<SMultiPoint*>(geometry);
+				for (int i = 0; i < points->GetNumPoints(); i++)
+				{
+					positions.push_back(Position(points->GetX(i), points->GetY(i)));
+				}
+			}
+			else
+			{
+				positions.push_back(Position(geometry->GetX(), geometry->GetY()));
+			}
+		}
+		return "{" + Member("type", "point") + ",\"parts\":[" + Joined(positions) + "]}";
+	}
+
+	// A drawing instruction with the shape it is drawn on: { "instruction": {...}, "shape": {...} }.
+	// The shape is null for what has none here (a null instruction, an augmented ray or path,
+	// a feature with no geometry).
+	std::string InstructionJson(SENC_Instruction& instruction)
+	{
+		std::string shape = "null";
+		auto* geometry = instruction.fr ? instruction.fr->GetGeometry() : nullptr;
+		if (geometry)
+		{
+			switch (instruction.type)
+			{
+			case 1:
+				shape = PlaceShape(instruction, geometry, false);
+				break;
+			case 2:
+				shape = LineShape(instruction, geometry);
+				break;
+			case 3:
+				if (geometry->GetType() == SGeometryType::Surface)
+				{
+					shape = ShapeJson(geometry);
+				}
+				break;
+			case 5:
+				shape = PlaceShape(instruction, geometry, true);
+				break;
+			default:
+				break;
+			}
+		}
+		return "{" + Member("code", pugi::as_utf8(instruction.code)) + ",\"instruction\":"
+			+ GISLibrary::InstructionToJson(instruction) + ",\"shape\":" + shape + "}";
+	}
+
 	// Where a feature is in the list: points, then curves, then surfaces from the smallest.
 	struct PickedFeature
 	{
@@ -540,6 +691,7 @@ struct s100q_view
 	std::string contextText;
 	std::string pickText;
 	std::string shapeText;
+	std::string instructionsText;
 
 	s100q_view()
 	{
@@ -549,7 +701,7 @@ struct s100q_view
 
 int s100q_api_version(void)
 {
-	return 3;
+	return 4;
 }
 
 const char* s100q_error(void)
@@ -939,4 +1091,49 @@ const char* s100q_geometry(s100q_view* view, const char* dataset, const char* id
 		return Fail(std::string("no feature ") + id + " with a geometry in " + dataset);
 	});
 	return done ? view->shapeText.c_str() : nullptr;
+}
+
+const char* s100q_instructions(s100q_view* view, const char* dataset)
+{
+	const int done = Guarded([&] {
+		if (!view || !dataset)
+		{
+			return Fail("no view or dataset");
+		}
+		auto* layers = view->app.GetLayerManager();
+		for (int index = layers->LayerCount() - 1; index >= 0; index--)
+		{
+			auto* layer = layers->GetLayer(index);
+			if (!layer || !layer->IsS100Layer() || pugi::as_utf8(layer->GetLayerName()) != dataset)
+			{
+				continue;
+			}
+			auto* object = static_cast<S100Layer*>(layer)->GetS100SpatialObject();
+			auto* output = object ? object->GetPCOutputManager() : nullptr;
+			if (!output || !output->displayListSENC)
+			{
+				return Fail(std::string("no drawing instructions in ") + dataset + ": it is a coverage, or it is not portrayed");
+			}
+			std::string text = "[";
+			bool first = true;
+			for (auto& [key, instruction] : output->displayListSENC->displayInstructions)
+			{
+				if (!instruction)
+				{
+					continue;
+				}
+				if (!first)
+				{
+					text += ',';
+				}
+				first = false;
+				text += InstructionJson(*instruction);
+			}
+			text += ']';
+			view->instructionsText = std::move(text);
+			return 1;
+		}
+		return Fail(std::string("no dataset ") + dataset);
+	});
+	return done ? view->instructionsText.c_str() : nullptr;
 }

@@ -7,8 +7,8 @@ from qgis.PyQt.QtGui import QIcon
 # QAction is of QtWidgets in Qt 5 and of QtGui in Qt 6: qgis.PyQt has it in QtWidgets for both.
 from qgis.PyQt.QtWidgets import QAction, QActionGroup, QApplication, QFileDialog, QMenu
 
-from . import catalogues
-from .bridge import MODES, PALETTES, BridgeError
+from . import catalogues, vector
+from .bridge import MODES, PALETTES, BridgeError, View
 from .layer import ICON, LOG, S100Layer, S100LayerType
 from .pick import PickPanel, PickTool
 
@@ -39,13 +39,16 @@ class OpenS100Plugin:
         window = self.iface.mainWindow()
         add = QAction(QIcon(ICON), "Add S-100 dataset...", window)
         add.triggered.connect(self.add_datasets)
+        vectors = QAction("Add S-100 dataset as vector layers...", window)
+        vectors.setToolTip("The drawing instructions of a dataset as vector layers QGIS draws (a first step: S-101)")
+        vectors.triggered.connect(self.add_vector_datasets)
         root = QAction("Catalogue folder...", window)
         root.triggered.connect(self.choose_catalogue_root)
         pick = QAction(QgsApplication.getThemeIcon("/mActionIdentify.svg"), "Pick report", window)
         pick.setCheckable(True)
         pick.setToolTip("Pick report: the features and the grid values of the S-100 layers at a click")
         pick.triggered.connect(self.start_pick)
-        self.actions = [add, pick, root]
+        self.actions = [add, vectors, pick, root]
         for action in self.actions:
             self.iface.addPluginToMenu(MENU, action)
         self.tools = [add, pick]
@@ -191,12 +194,13 @@ class OpenS100Plugin:
         QgsSettings().setValue(SETTING_ROOT, root)
         return root
 
-    def add_datasets(self):
+    def ask_datasets(self, title):
+        """The datasets the user chooses and the folder of the catalogues: (paths, root), or ([], "")."""
         settings = QgsSettings()
         paths, _ = QFileDialog.getOpenFileNames(
-            self.iface.mainWindow(), "Add S-100 dataset", settings.value(SETTING_LAST, "", type=str), FILTER)
+            self.iface.mainWindow(), title, settings.value(SETTING_LAST, "", type=str), FILTER)
         if not paths:
-            return
+            return [], ""
         settings.setValue(SETTING_LAST, os.path.dirname(paths[0]))
         # The directory of the user is asked for only when a dataset needs it.
         root = self.catalogue_root(ask=False)
@@ -205,8 +209,61 @@ class OpenS100Plugin:
             if product and not catalogues.bundled_versions(product) and not catalogues.is_catalogue_root(root):
                 root = self.catalogue_root()
                 if not root:
-                    return
+                    return [], ""
                 break
+        return paths, root
+
+    def add_vector_datasets(self):
+        paths, root = self.ask_datasets("Add S-100 dataset as vector layers")
+        first = None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for path in paths:
+                group = self.add_vector_layers(path, root)
+                first = first or group
+        finally:
+            QApplication.restoreOverrideCursor()
+        if first is not None:
+            layers = [node.layer() for node in first.findLayers() if node.layer() is not None]
+            if layers:
+                self.iface.setActiveLayer(layers[-1])
+                self.iface.zoomToActiveLayer()
+
+    def add_vector_layers(self, path, root):
+        """A group of the layer tree with the vector layers of a dataset, or None (with a message)."""
+        name = os.path.basename(path)
+        chosen = self.choose_catalogue(path, root)
+        if chosen is None:
+            return None
+        view = None
+        try:
+            view = View()
+            view.add_catalogue(chosen.features, chosen.portrayal)
+            view.add_dataset(path)
+            instructions = view.instructions(vector.dataset_name(path))
+        except BridgeError as error:
+            self._warn("%s: %s" % (name, error))
+            return None
+        finally:
+            if view is not None:
+                view.close()
+        layers, skipped = vector.build(os.path.splitext(name)[0], instructions, chosen.portrayal)
+        if not layers:
+            self._warn("%s: nothing to draw" % name)
+            return None
+        group = QgsProject.instance().layerTreeRoot().insertGroup(0, os.path.splitext(name)[0])
+        # The first of a group is drawn over the others.
+        for layer in reversed(layers):
+            QgsProject.instance().addMapLayer(layer, False)
+            group.addLayer(layer)
+        self._say("%s: %d drawing instructions as vector layers" % (name, len(instructions)))
+        if skipped:
+            self._say("%s: not drawn yet: %s" % (name, ", ".join(
+                "%s (%d)" % (what, count) for what, count in sorted(skipped.items()))))
+        return group
+
+    def add_datasets(self):
+        paths, root = self.ask_datasets("Add S-100 dataset")
 
         added = []
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -222,8 +279,8 @@ class OpenS100Plugin:
             self.iface.setActiveLayer(added[0])
             self.iface.zoomToActiveLayer()
 
-    def make_layer(self, path, root):
-        """The layer of a dataset, or None (with a message) when it cannot be opened."""
+    def choose_catalogue(self, path, root):
+        """The catalogues a dataset is drawn with (catalogues.Catalogue), or None (with a message)."""
         name = os.path.basename(path)
         product = catalogues.product_of(path)
         if product is None:
@@ -233,7 +290,15 @@ class OpenS100Plugin:
         chosen = catalogues.choose(path, product, root, version)
         if chosen is None:
             self._warn("%s: there are no catalogues of S-%s in %s" % (name, product, root))
+        return chosen
+
+    def make_layer(self, path, root):
+        """The layer of a dataset, or None (with a message) when it cannot be opened."""
+        name = os.path.basename(path)
+        chosen = self.choose_catalogue(path, root)
+        if chosen is None:
             return None
+        product = chosen.product
         layer = S100Layer(os.path.splitext(name)[0])
         try:
             layer.open(path, chosen)

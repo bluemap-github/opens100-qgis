@@ -84,7 +84,7 @@ The archive is made with `tools/package.py`, see
 bridge/                 s100bridge.dll: the OpenS100 view behind a C interface (s100bridge.h)
 plugin/opens100_qgis/   the QGIS plugin (Python); it loads bin/s100bridge.dll with ctypes
 tools/                  fetch_catalogues.py, package.py
-tests/                  render_test.py, pick_test.py, old_runtime_test.py (no QGIS), qgis_test.py (a QGIS map job, no window)
+tests/                  render_test.py, pick_test.py, old_runtime_test.py (no QGIS), qgis_test.py, vector_test.py (a QGIS map job, no window)
 ```
 
 A dataset is one layer (`QgsPluginLayer`). When the map is drawn the layer asks the bridge for a
@@ -98,8 +98,20 @@ OpenS100 viewer does, and reads the names in the feature catalogue. The shape of
 of the list comes the same way when it is chosen (`s100q_geometry`, in degrees of WGS 84), and
 QGIS draws it over the map as a rubber band.
 
-The *vector mode* (the drawing instructions turned into QGIS vector layers and symbols, chosen by
-the user a layer) is not written yet.
+The *vector mode* is a first step, for S-101: *OpenS100 > Add S-100 dataset as vector layers...*.
+The portrayal is still OpenS100's: the bridge gives the drawing instructions of the dataset with
+the shape each is drawn on (`s100q_instructions`, as JSON), and the plugin makes vector layers
+of them (areas, lines, points, texts, in a group of the layer tree) that QGIS draws, so a
+feature can be selected, its attributes read and the map printed as vectors. A row of a layer is
+an instruction, not a feature. The symbols are those of the portrayal catalogue, written once
+with the colours of the palette in them (the SVG files of a catalogue leave the colours to a
+style sheet, which QGIS does not read). The scale minimum of an instruction is kept.
+
+Not in the vector mode yet: the symbols along a line, the sectors of the lights, hatches; the
+display mode, the palettes other than Day, the context parameters; the layers in a project
+read again (they are memory layers). The four layers are drawn one over the other, so the
+drawing priority orders the rows within a layer only. The coverages (S-102, S-104, S-111) have
+no drawing instructions and stay in the raster mode.
 
 OpenS100 and its dependencies are linked statically into the one DLL: QGIS has its own HDF5,
 libxml2 and FreeType in the process. The C++ runtime is linked in as well (`/MT`): QGIS has its
@@ -195,6 +207,12 @@ As a layer of a QGIS map, with no window (the picture, then the pick report of i
 
 ```powershell
 & "C:\Program Files\QGIS 4.0.0\bin\python-qgis.bat" tests\qgis_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000 tests\out\qgis.png
+```
+
+The vector mode the same way (`--raster` draws the same range in the raster mode, to compare):
+
+```powershell
+& "C:\Program Files\QGIS 4.0.0\bin\python-qgis.bat" tests\vector_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000 tests\out\vector.png --raster tests\out\raster.png
 ```
 
 In the QGIS window, driven by a script (the menu, the pick report, zooming, the palettes, a project saved and

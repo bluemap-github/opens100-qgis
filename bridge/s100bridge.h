@@ -114,6 +114,17 @@ S100Q_API const char* s100q_pick(s100q_view* view, double x, double y, double to
  * of; of a polygon, its rings, the outer one first. */
 S100Q_API const char* s100q_geometry(s100q_view* view, const char* dataset, const char* id);
 
+/* The drawing instructions of a dataset (the result of the portrayal) with the shape each is
+ * drawn on, as JSON: [ { "code": "<feature type>", "instruction": {...}, "shape": {...} | null } ... ]
+ * in the order they are drawn (by drawing priority and kind). "instruction" is what OpenS100
+ * writes (GISLibrary/DisplayListJson.h): type, featureReference, viewingGroups, drawingPriority,
+ * scaleMinimum, scaleMaximum, symbol, fill, lineStyle, textPoint ... "shape" is as of
+ * s100q_geometry: the positions of a point or a text, the curves of a line, the surface of an
+ * area; null for what has none (a null instruction, an augmented ray or path).
+ * Neither the display mode nor the scale is looked at: every instruction is given.
+ * A dataset of a coverage has none (NULL). The text is of the view until the next call. */
+S100Q_API const char* s100q_instructions(s100q_view* view, const char* dataset);
+
 #ifdef __cplusplus
 }
 #endif

@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 
-API_VERSION = 3
+API_VERSION = 4
 
 PALETTES = ("Day", "Dusk", "Night")
 MODES = ("base", "standard", "all")
@@ -19,6 +19,9 @@ _library = None
 
 
 def library_path():
+    """bin/ of the plugin; OPENS100_BRIDGE names another one (a build not yet put there)."""
+    if os.environ.get("OPENS100_BRIDGE"):
+        return os.environ["OPENS100_BRIDGE"]
     name = "s100bridge.dll" if sys.platform == "win32" else "libs100bridge.so"
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", name)
 
@@ -61,6 +64,8 @@ def library():
     lib.s100q_pick.restype = text
     lib.s100q_geometry.argtypes = [view, text, text]
     lib.s100q_geometry.restype = text
+    lib.s100q_instructions.argtypes = [view, text]
+    lib.s100q_instructions.restype = text
 
     work = os.path.join(tempfile.gettempdir(), "opens100-qgis")
     if not lib.s100q_set_work_directory(_utf8(work)):
@@ -175,3 +180,15 @@ class View:
         if shape is None:
             raise BridgeError(_error(self._lib))
         return json.loads(shape.decode("utf-8", "replace"))
+
+    def instructions(self, dataset):
+        """The drawing instructions of a dataset (not of a coverage), in the order they are drawn.
+
+        [{"code": feature type, "instruction": {...}, "shape": {...} or None}, ...]: the
+        instruction as OpenS100 writes it (type, featureReference, viewingGroups,
+        drawingPriority, symbol, fill, lineStyle, textPoint ...), the shape as of geometry().
+        """
+        text = self._lib.s100q_instructions(self._handle, _utf8(dataset))
+        if text is None:
+            raise BridgeError(_error(self._lib))
+        return json.loads(text.decode("utf-8", "replace"))
