@@ -578,8 +578,8 @@ namespace
 	}
 
 	// A drawing instruction with the shape it is drawn on: { "instruction": {...}, "shape": {...} }.
-	// The shape is null for what has none here (a null instruction, an augmented ray or path,
-	// a feature with no geometry).
+	// The shape of an augmented ray or path is the point it is drawn about. It is null for what
+	// has none (a null instruction, a feature with no geometry).
 	std::string InstructionJson(SENC_Instruction& instruction)
 	{
 		std::string shape = "null";
@@ -602,6 +602,14 @@ namespace
 				break;
 			case 5:
 				shape = PlaceShape(instruction, geometry, true);
+				break;
+			case 7:
+			case 8:
+				// A ray or a path about a point feature: where that point is.
+				if (geometry->GetType() == SGeometryType::Point)
+				{
+					shape = ShapeJson(geometry);
+				}
 				break;
 			default:
 				break;

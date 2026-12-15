@@ -98,18 +98,22 @@ OpenS100 viewer does, and reads the names in the feature catalogue. The shape of
 of the list comes the same way when it is chosen (`s100q_geometry`, in degrees of WGS 84), and
 QGIS draws it over the map as a rubber band.
 
-The *vector mode* is a first step, for S-101: *OpenS100 > Add S-100 dataset as vector layers...*.
+The *vector mode* is for S-101 so far: *OpenS100 > Add S-100 dataset as vector layers...*.
 The portrayal is still OpenS100's: the bridge gives the drawing instructions of the dataset with
 the shape each is drawn on (`s100q_instructions`, as JSON), and the plugin makes vector layers
 of them (areas, lines, points, texts, in a group of the layer tree) that QGIS draws, so a
 feature can be selected, its attributes read and the map printed as vectors. A row of a layer is
 an instruction, not a feature. The symbols are those of the portrayal catalogue, written once
 with the colours of the palette in them (the SVG files of a catalogue leave the colours to a
-style sheet, which QGIS does not read). The scale minimum of an instruction is kept.
+style sheet, which QGIS does not read). The symbols of a line style are put along the line.
+The sectors of the lights (rays and arcs of a length on the paper) are rows of the points, drawn
+with pictures made for them. The scale minimum of an instruction is kept, *Display mode* and
+*Texts* of the menu are followed, and on a turned map a symbol stays upright or turns with
+north as its instruction says.
 
-Not in the vector mode yet: the symbols along a line, the sectors of the lights, hatches; the
-display mode, the palettes other than Day, the context parameters; the layers in a project
-read again (they are memory layers). The four layers are drawn one over the other, so the
+Not in the vector mode yet: hatches, the full sectors of the lights (a length on the ground);
+the palettes other than Day, the context parameters; the layers in a project read again (they
+are memory layers). The four layers are drawn one over the other, so the
 drawing priority orders the rows within a layer only. The coverages (S-102, S-104, S-111) have
 no drawing instructions and stay in the raster mode.
 

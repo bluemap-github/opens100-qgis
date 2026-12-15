@@ -290,6 +290,35 @@ def run():
         colours = picture("9-vector")
         log("     vector layers added and drawn in %d ms" % ((time.time() - started) * 1000))
         check("the map shows the chart as vectors", colours > 8, "%d colours" % colours)
+        points = [made for made in vectors if made.customProperty("opens100/vector") == "point"]
+        styles = set(row["style"].split(" ")[0] for row in points[0].getFeatures()) if points else set()
+        check("the sectors of the lights are rows of the points", {"ray", "arc"} <= styles or not styles & {"ray", "arc"},
+              sorted(styles & {"ray", "arc"}))
+
+        def drawn():
+            """How many pixels of the map are not of its most common colour."""
+            settle()
+            image = canvas.grab().toImage()
+            counts = {}
+            for x in range(0, image.width(), 3):
+                for y in range(0, image.height(), 3):
+                    counts[image.pixel(x, y)] = counts.get(image.pixel(x, y), 0) + 1
+            return sum(counts.values()) - max(counts.values())
+
+        everything = drawn()
+        menu_action("OpenS100", "Display mode", "base").trigger()
+        base = drawn()
+        picture("9-vector-base")
+        check("base display: less is drawn as vectors", 0 < base < everything, "%d of %d" % (base, everything))
+        menu_action("OpenS100", "Texts").trigger()
+        texts = [made for made in vectors if made.customProperty("opens100/vector") == "text"]
+        check("no texts: the labels are off", texts and not texts[0].labelsEnabled())
+        menu_action("OpenS100", "Texts").trigger()
+        menu_action("OpenS100", "Display mode", "all").trigger()
+        check("all: drawn as before", abs(drawn() - everything) <= everything // 50, "%d of %d" % (drawn(), everything))
+        canvas.setRotation(30)
+        check("rotated map, as vectors", picture("9-vector-rotated") > 8)
+        canvas.setRotation(0)
         QgsProject.instance().removeMapLayers([made.id() for made in vectors])
         tree.removeChildNode(group)
         tree.findLayer(layer.id()).setItemVisibilityChecked(True)

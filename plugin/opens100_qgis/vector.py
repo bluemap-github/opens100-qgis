@@ -5,11 +5,12 @@ gets, in which order. QGIS draws them, so a feature can be selected, its attribu
 the map printed as vectors. A layer for each kind of instruction (areas, lines, points, texts);
 a row is an instruction, not a feature: a feature with a symbol and a name has two rows.
 
-This is the first step. Not drawn yet: the symbols along a line, the sectors of the lights
-(augmented rays and paths), hatches. Not looked at yet: the display mode, the palette (Day),
-the context parameters (those of the catalogue). The four layers are drawn
+Not drawn yet: hatches, the rays and arcs of a length on the ground (the full sectors of the
+lights). Not looked at yet: the palette (Day), the context parameters (those of the
+catalogue). The four layers are drawn
 one over the other, so the drawing priority orders the rows of a layer only.
 """
+import math
 import os
 
 from qgis.core import (
@@ -18,7 +19,9 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsFillSymbol,
     QgsGeometry,
+    QgsExpressionContextUtils,
     QgsLineSymbol,
+    QgsMarkerLineSymbolLayer,
     QgsMarkerSymbol,
     QgsNullSymbolRenderer,
     QgsPalLayerSettings,
@@ -41,8 +44,15 @@ from .resources import Resources
 
 COMMON = "&field=feature:string&field=code:string&field=priority:integer&field=viewing_group:integer" \
          "&field=scale_minimum:integer&field=style:string"
-# An instruction with a scale minimum is not drawn on a map of a smaller scale.
-IN_SCALE = '"scale_minimum" IS NULL OR "scale_minimum" >= @map_scale'
+# An instruction with a scale minimum is not drawn on a map of a smaller scale; one of a viewing
+# group beyond the display mode of the layer (a variable of the layer) is not drawn.
+LIMIT = "opens100_viewing_limit"
+LIMITS = {"base": 20000, "standard": 30000, "all": None}
+SHOWN = '("scale_minimum" IS NULL OR "scale_minimum" >= @map_scale)' \
+        ' AND ("viewing_group" IS NULL OR @%s IS NULL OR "viewing_group" < @%s)' % (LIMIT, LIMIT)
+# The angle of a symbol. QGIS takes an angle that comes from the rows as one from north and adds
+# the rotation of the map to it: that is taken off again for a symbol turned from up the screen.
+ANGLE = 'coalesce("rotation", 0) - if("north" = 1, 0, coalesce(@map_rotation, 0))'
 UNKNOWN = "#ff00ff"   # a colour or a symbol the catalogue has not
 
 _CAPS = {"Butt": Qt.PenCapStyle.FlatCap, "Round": Qt.PenCapStyle.RoundCap, "Square": Qt.PenCapStyle.SquareCap}
@@ -100,8 +110,105 @@ class Builder:
     def _point_symbol(self, key, instruction):
         symbol = instruction.get("symbol") or {}
         marker = self.marker(symbol.get("reference", ""), float(symbol.get("scaleFactor") or 1.0))
-        marker.setDataDefinedAngle(QgsProperty.fromField("rotation"))
+        marker.setDataDefinedAngle(QgsProperty.fromExpression(ANGLE))
         return marker
+
+    def _made_symbol(self, key, size, body):
+        """A marker of a picture made here (resources.Resources.drawing), turned as the row says."""
+        layer = QgsSvgMarkerSymbolLayer(self.resources.drawing(key + self.resources.palette, size, size, body))
+        layer.setSize(size)
+        marker = QgsMarkerSymbol()
+        marker.changeSymbolLayer(0, layer)
+        marker.setDataDefinedAngle(QgsProperty.fromExpression(ANGLE))
+        return marker
+
+    def _pens(self, styles):
+        """The pens of line styles as attributes of SVG elements, and the widest of them."""
+        pens = []
+        for style in styles or []:
+            if style.get("type") != "lineStyle":
+                continue   # OpenS100 draws those only
+            colour = self.colour(style.get("color"))
+            width = float(style.get("width") or 0.32)
+            pen = 'fill="none" stroke="%s" stroke-opacity="%g" stroke-width="%g"' % (
+                colour.name(), colour.alphaF(), width)
+            dashes = style.get("dashes") or []
+            interval = float(style.get("intervalLength") or 0)
+            if dashes and interval > float(dashes[0].get("length") or 0) > 0:
+                # As OpenS100 draws them: the first dash, then the rest of the interval.
+                length = float(dashes[0]["length"])
+                pen += ' stroke-dasharray="%g %g"' % (length, interval - length)
+            pens.append((pen, width))
+        return pens
+
+    def _ray(self, length, style):
+        """A line upwards from the pivot as SVG: a filled bar for every dash.
+
+        Not a stroked line: QGIS draws nothing of an upright line when the marker is turned
+        (a picture with no width).
+        """
+        colour = self.colour(style.get("color"))
+        width = float(style.get("width") or 0.32)
+        dashes = style.get("dashes") or []
+        interval = float(style.get("intervalLength") or 0)
+        dash = float(dashes[0].get("length") or 0) if dashes else 0
+        if not 0 < dash < interval:
+            dash, interval = length, length   # a full line
+        bars = []
+        start = 0.0
+        while start < length:
+            end = min(start + dash, length)
+            bars.append('<rect x="%g" y="%g" width="%g" height="%g" fill="%s" fill-opacity="%g" stroke="none"/>'
+                        % (-width / 2, -end, width, end - start, colour.name(), colour.alphaF()))
+            start += interval
+        return "".join(bars)
+
+    def _add_ray(self, instruction, shape, common):
+        """A line from the point, of a length on the paper, in a direction from north."""
+        length = float(instruction.get("length") or 0)
+        pens = self._pens(instruction.get("styles"))
+        if length <= 0 or not pens:
+            self._skip("augmentedRay")
+            return
+        key = "ray %g %s" % (length, _style_key("line", instruction))
+        if key not in self._symbols["point"]:
+            size = 2 * (length + max(width for _, width in pens))
+            body = "".join(self._ray(length, style) for style in instruction.get("styles") or []
+                           if style.get("type") == "lineStyle")
+            self._symbols["point"][key] = self._made_symbol(key, size, body)
+        for position in shape["parts"][0]:
+            self._rows["point"].append((QgsGeometry.fromPointXY(QgsPointXY(*position)),
+                                        common + [key, float(instruction.get("direction") or 0.0), 1]))
+
+    def _add_path(self, instruction, shape, common):
+        """Arcs about the point, of a radius on the paper, from an angle from north."""
+        pens = self._pens(instruction.get("styles"))
+        path = instruction.get("path") or {}
+        arcs = [arc for arc in path.get("arcByRadius") or [] if arc.get("sector") and float(arc.get("radius") or 0) > 0]
+        if path.get("polylines") or path.get("arc3Points") or path.get("annulus"):
+            self._skip("augmentedPath of lines or rings")
+        if not arcs or not pens:
+            self._skip("augmentedPath")
+            return
+        for arc in arcs:
+            radius = float(arc["radius"])
+            extent = float(arc["sector"].get("angularDistance") or 0)
+            key = "arc %g %g %s" % (radius, extent, _style_key("line", instruction))
+            if key not in self._symbols["point"]:
+                size = 2 * (radius + max(width for _, width in pens))
+                if abs(extent) >= 360:
+                    shape_text = '<circle cx="0" cy="0" r="%g" %%s/>' % radius
+                else:
+                    # From north (up), clockwise for a positive extent.
+                    end = math.radians(extent)
+                    shape_text = '<path d="M 0,%g A %g,%g 0 %d %d %g,%g" %%s/>' % (
+                        -radius, radius, radius, 1 if abs(extent) > 180 else 0, 1 if extent >= 0 else 0,
+                        radius * math.sin(end), -radius * math.cos(end))
+                body = "".join(shape_text % pen for pen, _ in pens)
+                self._symbols["point"][key] = self._made_symbol(key, size, body)
+            for position in shape["parts"][0]:
+                self._rows["point"].append((QgsGeometry.fromPointXY(QgsPointXY(*position)),
+                                            common + [key, float(arc["sector"].get("startAngle") or 0.0), 1]))
 
     def _line_symbol(self, key, instruction):
         line = QgsLineSymbol()
@@ -110,8 +217,6 @@ class Builder:
             if style.get("type") != "lineStyle":
                 self._skip("line style " + str(style.get("type")))
                 continue
-            if style.get("symbols"):
-                self._skip("symbols along a line")
             layer = QgsSimpleLineSymbolLayer(self.colour(style.get("color")), float(style.get("width") or 0.32))
             layer.setPenCapStyle(_CAPS.get(style.get("capStyle"), Qt.PenCapStyle.FlatCap))
             layer.setPenJoinStyle(_JOINS.get(style.get("joinStyle"), Qt.PenJoinStyle.MiterJoin))
@@ -119,7 +224,21 @@ class Builder:
             if pattern:
                 layer.setUseCustomDashPattern(True)
                 layer.setCustomDashVector(pattern)
+                layer.setDashPatternOffset(-float(sorted(
+                    dash.get("start") or 0 for dash in style["dashes"])[0]))
             line.appendSymbolLayer(layer)
+            # The symbols of the style: each once an interval, at its place in it, turned with the line.
+            interval = float(style.get("intervalLength") or 0)
+            for placed in style.get("symbols") or []:
+                if interval <= 0:
+                    self._skip("symbols along a line with no interval")
+                    break
+                marker = self.marker(placed.get("reference", ""), float(placed.get("scaleFactor") or 1.0))
+                marker.setAngle(float(placed.get("rotation") or 0.0))
+                along = QgsMarkerLineSymbolLayer(True, interval)
+                along.setOffsetAlongLine(float(placed.get("position") or 0.0))
+                along.setSubSymbol(marker)
+                line.appendSymbolLayer(along)
         return line if line.symbolLayerCount() else None
 
     def _area_symbol(self, key, instruction):
@@ -151,7 +270,7 @@ class Builder:
         instruction = item.get("instruction") or {}
         shape = item.get("shape")
         kind = instruction.get("type")
-        if kind not in self._rows:
+        if kind not in self._rows and kind not in ("augmentedRay", "augmentedPath"):
             if kind != "null":
                 self._skip(str(kind))
             return
@@ -165,6 +284,12 @@ class Builder:
         if kind == "text":
             self._add_text(instruction, shape, common)
             return
+        if kind == "augmentedRay":
+            self._add_ray(instruction, shape, common)
+            return
+        if kind == "augmentedPath":
+            self._add_path(instruction, shape, common)
+            return
         key = _style_key(kind, instruction)
         symbols = self._symbols[kind]
         if key not in symbols:
@@ -176,7 +301,8 @@ class Builder:
             symbol = instruction.get("symbol") or {}
             for position in shape["parts"][0]:
                 self._rows[kind].append((QgsGeometry.fromPointXY(QgsPointXY(*position)),
-                                         common + [key, float(symbol.get("rotation") or 0.0)]))
+                                         common + [key, float(symbol.get("rotation") or 0.0),
+                                                   1 if symbol.get("rotationCRS") == "GeographicCRS" else 0]))
         elif kind == "line":
             lines = [[QgsPointXY(*position) for position in part] for part in shape["parts"] if len(part) > 1]
             if lines:
@@ -209,7 +335,7 @@ class Builder:
         for kind, geometry, more, title in (
                 ("area", "Polygon", "", "areas"),
                 ("line", "MultiLineString", "", "lines"),
-                ("point", "Point", "&field=rotation:double", "points"),
+                ("point", "Point", "&field=rotation:double&field=north:integer", "points"),
                 ("text", "Point", "&field=text:string&field=size:double&field=colour:string"
                                   "&field=quadrant:integer&field=x:double&field=y:double&field=italic:integer", "texts")):
             rows = self._rows[kind]
@@ -237,7 +363,7 @@ class Builder:
     def _renderer(self, kind):
         # A rule for each symbol, under one that looks at the scale.
         root = QgsRuleBasedRenderer.Rule(None)
-        scale = QgsRuleBasedRenderer.Rule(None, 0, 0, IN_SCALE, "in scale")
+        scale = QgsRuleBasedRenderer.Rule(None, 0, 0, SHOWN, "shown")
         root.appendChild(scale)
         for key, symbol in sorted(self._symbols[kind].items()):
             if symbol is not None:
@@ -291,6 +417,8 @@ def _style_key(kind, instruction):
     for style in instruction.get("styles") or []:
         colour = style.get("color") or {}
         part = "%s %g" % (colour.get("token", ""), float(style.get("width") or 0))
+        if style.get("name"):
+            part = style["name"] + " " + part
         if style.get("dashes"):
             part += " dashed %g:" % float(style.get("intervalLength") or 0) + ",".join(
                 "%g+%g" % (float(dash.get("start") or 0), float(dash.get("length") or 0)) for dash in style["dashes"])
@@ -313,7 +441,7 @@ def _labels():
     properties.setProperty(_label_property("Color"), QgsProperty.fromField("colour"))
     properties.setProperty(_label_property("Italic"), QgsProperty.fromField("italic"))
     properties.setProperty(_label_property("OffsetQuad"), QgsProperty.fromField("quadrant"))
-    properties.setProperty(_label_property("Show"), QgsProperty.fromExpression(IN_SCALE))
+    properties.setProperty(_label_property("Show"), QgsProperty.fromExpression(SHOWN))
     properties.setProperty(_label_property("OffsetXY"), QgsProperty.fromExpression('array("x", "y")'))
     settings.setDataDefinedProperties(properties)
     return settings
@@ -334,3 +462,18 @@ def build(name, instructions, portrayal, palette="Day"):
 def dataset_name(path):
     """The name OpenS100 knows a dataset by."""
     return os.path.basename(path)
+
+
+def is_vector(layer):
+    """Whether a layer of the project is one made here."""
+    return bool(layer.customProperty("opens100/vector"))
+
+
+def set_display(layer, name, value):
+    """A display setting of the plugin for a layer made here: "mode" (base, standard, all) or "text"."""
+    if name == "mode" and value in LIMITS:
+        QgsExpressionContextUtils.setLayerVariable(layer, LIMIT, LIMITS[value])
+        layer.triggerRepaint()
+    elif name == "text" and layer.customProperty("opens100/vector") == "text":
+        layer.setLabelsEnabled(value in (True, "true"))
+        layer.triggerRepaint()

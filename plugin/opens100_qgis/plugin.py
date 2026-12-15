@@ -174,6 +174,9 @@ class OpenS100Plugin:
                 layer.set_display(name, value)
             except BridgeError as error:
                 self._warn(str(error))
+        for layer in QgsProject.instance().mapLayers().values():
+            if vector.is_vector(layer):
+                vector.set_display(layer, name, value)
 
     def catalogue_root(self, ask=True):
         root = QgsSettings().value(SETTING_ROOT, "", type=str)

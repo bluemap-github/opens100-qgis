@@ -129,6 +129,22 @@ class Resources:
                 del child.attrib["class"]
             self._colour_in(child)
 
+    def drawing(self, name, width, height, body):
+        """A picture made here (a ray, an arc), kept with the symbols: its file.
+
+        width, height: millimetres; the middle of the picture is its pivot, and a unit of the
+        body (SVG elements, as text) is a millimetre from there, y downwards.
+        """
+        os.makedirs(self._cache, exist_ok=True)
+        path = os.path.join(self._cache, "made-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:16] + ".svg")
+        if not os.path.isfile(path):
+            text = ('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="%s" version="1.2" baseProfile="tiny" '
+                    'width="%gmm" height="%gmm" viewBox="%g %g %g %g">%s</svg>\n'
+                    % (SVG, width, height, -width / 2.0, -height / 2.0, width, height, body))
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(text)
+        return path
+
     # Area fills.
 
     def area_fill(self, reference):

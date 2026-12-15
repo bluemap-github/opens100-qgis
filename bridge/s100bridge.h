@@ -120,7 +120,8 @@ S100Q_API const char* s100q_geometry(s100q_view* view, const char* dataset, cons
  * writes (GISLibrary/DisplayListJson.h): type, featureReference, viewingGroups, drawingPriority,
  * scaleMinimum, scaleMaximum, symbol, fill, lineStyle, textPoint ... "shape" is as of
  * s100q_geometry: the positions of a point or a text, the curves of a line, the surface of an
- * area; null for what has none (a null instruction, an augmented ray or path).
+ * area, the point an augmented ray or path is drawn about; null for what has none (a null
+ * instruction).
  * Neither the display mode nor the scale is looked at: every instruction is given.
  * A dataset of a coverage has none (NULL). The text is of the view until the next call. */
 S100Q_API const char* s100q_instructions(s100q_view* view, const char* dataset);

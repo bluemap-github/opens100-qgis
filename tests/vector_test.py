@@ -3,7 +3,7 @@
 Run with the Python of QGIS:
 
     "C:\\Program Files\\QGIS 4.0.0\\bin\\python-qgis.bat" tests/vector_test.py <catalogue root> <dataset> <picture.png>
-                                                          [--raster <picture.png>] [--version 2.0.0]
+                                                          [--raster <picture.png>] [--rotation 30] [--version 2.0.0]
 
 The drawing instructions are asked of the bridge, the layers are made (opens100_qgis.vector)
 and a map job draws them. --raster draws the same range in the raster mode, to compare. It
@@ -21,6 +21,8 @@ from qgis.core import (  # noqa: E402
     QgsApplication,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsExpressionContext,
+    QgsExpressionContextUtils,
     QgsMapRendererParallelJob,
     QgsMapSettings,
     QgsProject,
@@ -36,14 +38,21 @@ from opens100_qgis.layer import S100Layer, S100LayerType  # noqa: E402
 BACKGROUND = QColor(255, 255, 255)
 
 
-def draw(layers, extent, size, picture):
+def draw(layers, extent, size, picture, rotation=0.0):
     """The layers (the first over the others) drawn on a picture; how much of it is not the background."""
     settings = QgsMapSettings()
     settings.setDestinationCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
     settings.setLayers(layers)
     settings.setExtent(extent)
+    settings.setRotation(rotation)
     settings.setOutputSize(QSize(*size))
     settings.setBackgroundColor(BACKGROUND)
+    # As the map canvas: the expressions of the layers know the scale and the rotation of the map.
+    context = QgsExpressionContext()
+    context.appendScope(QgsExpressionContextUtils.globalScope())
+    context.appendScope(QgsExpressionContextUtils.projectScope(QgsProject.instance()))
+    context.appendScope(QgsExpressionContextUtils.mapSettingsScope(settings))
+    settings.setExpressionContext(context)
     job = QgsMapRendererParallelJob(settings)
     job.start()
     job.waitForFinished()
@@ -60,6 +69,7 @@ def main():
     parser.add_argument("dataset")
     parser.add_argument("picture")
     parser.add_argument("--raster", default="")
+    parser.add_argument("--rotation", type=float, default=0.0)
     parser.add_argument("--size", nargs=2, type=int, default=[1200, 800])
     parser.add_argument("--version", default="")
     arguments = parser.parse_args()
@@ -105,7 +115,7 @@ def main():
     extent = transform.transformBoundingBox(extent)
     extent.scale(1.05)
 
-    covered = draw(list(reversed(layers)), extent, arguments.size, arguments.picture)
+    covered = draw(list(reversed(layers)), extent, arguments.size, arguments.picture, arguments.rotation)
     print("picture: %s, %.1f %% is not the background" % (arguments.picture, covered))
     if covered < 1.0:
         failed.append("the picture is all of the background")
@@ -116,7 +126,7 @@ def main():
         raster = S100Layer("raster")
         raster.open(arguments.dataset, chosen)
         project.addMapLayer(raster, False)
-        covered = draw([raster], extent, arguments.size, arguments.raster)
+        covered = draw([raster], extent, arguments.size, arguments.raster, arguments.rotation)
         print("raster:  %s, %.1f %% is not the background" % (arguments.raster, covered))
 
     project.removeAllMapLayers()
