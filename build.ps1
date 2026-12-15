@@ -13,7 +13,9 @@
 param(
     [string]$OpenS100 = $env:OPENS100_ROOT,
     [string]$Vcpkg = "C:\vcpkg",
-    [string]$Triplet = "x64-windows-static-md-release"
+    # The C++ runtime is linked into the DLL too (a static triplet, /MT): QGIS has its own
+    # msvcp140.dll in the process, and the one of QGIS 3 is older than the compiler allows.
+    [string]$Triplet = "x64-windows-static-release"
 )
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
@@ -33,10 +35,10 @@ $vs = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudi
 if (-not $vs) { throw "Visual Studio with the C++ tools was not found" }
 $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
 
-$configure = "cmake -S `"$root\bridge`" -B `"$build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
+$configure = "cmake --fresh -S `"$root\bridge`" -B `"$build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
     "-DCMAKE_TOOLCHAIN_FILE=`"$Vcpkg\scripts\buildsystems\vcpkg.cmake`" " +
     "-DVCPKG_TARGET_TRIPLET=$Triplet -DVCPKG_HOST_TRIPLET=x64-windows-release " +
-    "-DVCPKG_OVERLAY_PORTS=`"$ports`" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
+    "-DVCPKG_OVERLAY_PORTS=`"$ports`" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
 cmd /c "`"$vcvars`" >nul && $configure && cmake --build `"$build`""
 if ($LASTEXITCODE -ne 0) { throw "the build failed ($LASTEXITCODE)" }
 Write-Host "built: $root\plugin\opens100_qgis\bin\s100bridge.dll"
