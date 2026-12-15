@@ -84,7 +84,7 @@ The archive is made with `tools/package.py`, see
 bridge/                 s100bridge.dll: the OpenS100 view behind a C interface (s100bridge.h)
 plugin/opens100_qgis/   the QGIS plugin (Python); it loads bin/s100bridge.dll with ctypes
 tools/                  fetch_catalogues.py, package.py
-tests/                  render_test.py, pick_test.py (no QGIS), qgis_test.py (a QGIS map job, no window)
+tests/                  render_test.py, pick_test.py, old_runtime_test.py (no QGIS), qgis_test.py (a QGIS map job, no window)
 ```
 
 A dataset is one layer (`QgsPluginLayer`). When the map is drawn the layer asks the bridge for a
@@ -102,7 +102,8 @@ The *vector mode* (the drawing instructions turned into QGIS vector layers and s
 the user a layer) is not written yet.
 
 OpenS100 and its dependencies are linked statically into the one DLL: QGIS has its own HDF5,
-libxml2 and FreeType in the process.
+libxml2 and FreeType in the process. The C++ runtime is linked in as well (`/MT`): QGIS has its
+own `msvcp140.dll` too, and the one of QGIS 3 is older than the compiler allows.
 
 ## Catalogues
 
@@ -181,6 +182,13 @@ The pick report of the middle of a dataset, or of a position (`--at <longitude> 
 
 ```powershell
 python tests\pick_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000
+```
+
+Beside an old C++ runtime, as in QGIS 3 (any 64-bit `msvcp140.dll` older than 14.40 is loaded
+first; the test after it, when one is given, runs in the same process):
+
+```powershell
+& "C:\Program Files\QGIS 4.0.0\apps\Python312\python.exe" tests\old_runtime_test.py <an old msvcp140.dll> tests\pick_test.py <OpenS100>\ProgramData <OpenS100>\SampleData\101KR005X01NE.000
 ```
 
 As a layer of a QGIS map, with no window (the picture, then the pick report of its middle):
