@@ -29,6 +29,7 @@ class OpenS100Plugin:
         self.pick_panel = None
         self.pick_tool = None
         self.tool_before = None
+        self._portrayed = {}       # dataset -> (what it was portrayed with, instructions, parameters)
 
     # QGIS.
 
@@ -48,7 +49,10 @@ class OpenS100Plugin:
         pick.setCheckable(True)
         pick.setToolTip("Pick report: the features and the grid values of the S-100 layers at a click")
         pick.triggered.connect(self.start_pick)
-        self.actions = [add, vectors, pick, root]
+        context = QAction("Context parameters of vector layers...", window)
+        context.setToolTip("The context parameters (safety contour ...) of the dataset the chosen vector layer is of")
+        context.triggered.connect(self.edit_vector_context)
+        self.actions = [add, vectors, context, pick, root]
         for action in self.actions:
             self.iface.addPluginToMenu(MENU, action)
         self.tools = [add, pick]
@@ -77,7 +81,19 @@ class OpenS100Plugin:
         self.actions.append(text)
         self.iface.addPluginToMenu(MENU, text)
 
+        # The vector layers of a project are read with no rows: they are filled again.
+        QgsProject.instance().readProject.connect(self.restore_vector_layers)
+        QgsProject.instance().fileNameChanged.connect(self._project_named)
+        self.restore_vector_layers()
+
     def unload(self):
+        for signal, slot in ((QgsProject.instance().readProject, self.restore_vector_layers),
+                             (QgsProject.instance().fileNameChanged, self._project_named)):
+            try:
+                signal.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        self._portrayed = {}
         for action in self.actions:
             self.iface.removePluginMenu(MENU, action)
         for action in self.tools:
@@ -174,6 +190,12 @@ class OpenS100Plugin:
                 layer.set_display(name, value)
             except BridgeError as error:
                 self._warn(str(error))
+        if name == "palette":
+            # The colours are in the symbols and the rows: the layers are filled again.
+            for group in vector.groups(QgsProject.instance()):
+                vector.remember(group, QgsProject.instance(), palette=value)
+                self.draw_vector_layers(group)
+            return
         for layer in QgsProject.instance().mapLayers().values():
             if vector.is_vector(layer):
                 vector.set_display(layer, name, value)
@@ -238,32 +260,98 @@ class OpenS100Plugin:
         chosen = self.choose_catalogue(path, root)
         if chosen is None:
             return None
-        view = None
+        project = QgsProject.instance()
+        group = project.layerTreeRoot().insertGroup(0, os.path.splitext(name)[0])
+        vector.remember(group, project, path, chosen, "Day", {})
+        if not self.draw_vector_layers(group, said=True):
+            project.layerTreeRoot().removeChildNode(group)
+            return None
+        return group
+
+    def draw_vector_layers(self, group, context=None, said=False):
+        """Fills the vector layers of a group from what the group says they are of.
+
+        context: context parameters to portray with, in the place of those of the group; they
+        are kept on the group when the catalogue takes them all. False (with a message) when
+        there is nothing to draw.
+        """
+        project = QgsProject.instance()
+        state = vector.remembered(group, project)
+        name = os.path.basename(state["dataset"])
+        if state["catalogue"] is None:
+            self._warn("%s: the plugin has no catalogues of S-%s" % (name, catalogues.product_of(name) or "?"))
+            return False
+        wanted = state["context"] if context is None else context
+        key = (state["catalogue"], tuple(sorted(wanted.items())))
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            view = View()
-            view.add_catalogue(chosen.features, chosen.portrayal)
-            view.add_dataset(path)
-            instructions = view.instructions(vector.dataset_name(path))
+            portrayed = self._portrayed.get(state["dataset"])
+            if portrayed is None or portrayed[0] != key:
+                instructions, parameters, refused = vector.portray(state["dataset"], state["catalogue"], wanted)
+                if context is not None and refused:
+                    self._warn("%s: %s" % (name, "; ".join("%s: %s" % item for item in sorted(refused.items()))))
+                    return False
+                portrayed = self._portrayed[state["dataset"]] = (key, instructions, parameters)
+            if context is not None:
+                vector.remember(group, project, context=context)
+            skipped = vector.draw(group, project, portrayed[1])
         except BridgeError as error:
             self._warn("%s: %s" % (name, error))
-            return None
+            return False
         finally:
-            if view is not None:
-                view.close()
-        layers, skipped = vector.build(os.path.splitext(name)[0], instructions, chosen.portrayal)
-        if not layers:
+            QApplication.restoreOverrideCursor()
+        if not vector.layers_of(group):
             self._warn("%s: nothing to draw" % name)
-            return None
-        group = QgsProject.instance().layerTreeRoot().insertGroup(0, os.path.splitext(name)[0])
-        # The first of a group is drawn over the others.
-        for layer in reversed(layers):
-            QgsProject.instance().addMapLayer(layer, False)
-            group.addLayer(layer)
-        self._say("%s: %d drawing instructions as vector layers" % (name, len(instructions)))
-        if skipped:
-            self._say("%s: not drawn yet: %s" % (name, ", ".join(
-                "%s (%d)" % (what, count) for what, count in sorted(skipped.items()))))
-        return group
+            return False
+        if said:
+            self._say("%s: %d drawing instructions as vector layers" % (name, len(portrayed[1])))
+            if skipped:
+                self._say("%s: not drawn yet: %s" % (name, ", ".join(
+                    "%s (%d)" % (what, count) for what, count in sorted(skipped.items()))))
+        return True
+
+    def restore_vector_layers(self, *_):
+        """The vector layers of the project, filled again (they are read with no rows)."""
+        for group in vector.groups(QgsProject.instance()):
+            self.draw_vector_layers(group)
+
+    def _project_named(self, *_):
+        vector.saved_paths(QgsProject.instance())
+
+    def vector_context(self, group):
+        """Every context parameter of the catalogue of a group with its value, or {} (with a message)."""
+        state = vector.remembered(group, QgsProject.instance())
+        portrayed = self._portrayed.get(state["dataset"])
+        if portrayed is None and self.draw_vector_layers(group):
+            portrayed = self._portrayed.get(state["dataset"])
+        return dict(portrayed[2]) if portrayed is not None else {}
+
+    def set_vector_context(self, group, values):
+        """Context parameters ({name: value}) of the dataset of a group: portrayed and drawn again."""
+        state = vector.remembered(group, QgsProject.instance())
+        context = dict(state["context"])
+        context.update({name: str(value) for name, value in values.items()})
+        return self.draw_vector_layers(group, context)
+
+    def edit_vector_context(self):
+        """The dialog of the context parameters, for the dataset the active layer is a vector layer of."""
+        from .properties import ContextDialog
+        project = QgsProject.instance()
+        group = vector.group_of(self.iface.activeLayer(), project)
+        found = vector.groups(project)
+        if group is None and len(found) == 1:
+            group = found[0]
+        if group is None:
+            self._warn("Choose a vector layer of the dataset in the layer tree first" if found
+                       else "There are no vector layers of an S-100 dataset in the project")
+            return
+        parameters = self.vector_context(group)
+        if not parameters:
+            return
+        dialog = ContextDialog("Context parameters - %s" % group.name(), parameters, self.iface.mainWindow())
+        if dialog.exec() and dialog.changed():
+            self.set_vector_context(group, dialog.changed())
+        dialog.deleteLater()
 
     def add_datasets(self):
         paths, root = self.ask_datasets("Add S-100 dataset")

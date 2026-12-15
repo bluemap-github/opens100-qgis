@@ -5,13 +5,20 @@ gets, in which order. QGIS draws them, so a feature can be selected, its attribu
 the map printed as vectors. A layer for each kind of instruction (areas, lines, points, texts);
 a row is an instruction, not a feature: a feature with a symbol and a name has two rows.
 
+What the layers are of is kept on their group of the layer tree (remember, remembered): the
+dataset, the catalogues, the palette, the context parameters that were changed. The layers are
+memory layers, which a project keeps without their rows: with what the group says they are
+filled again (build with the layers there are) when the project is read, and when the palette
+or a context parameter is changed.
+
 Not drawn yet: hatches, the rays and arcs of a length on the ground (the full sectors of the
-lights). Not looked at yet: the palette (Day), the context parameters (those of the
-catalogue). The four layers are drawn
-one over the other, so the drawing priority orders the rows of a layer only.
+lights). The four layers are drawn one over the other, so the drawing priority orders the rows
+of a layer only.
 """
+import json
 import math
 import os
+import re
 
 from qgis.core import (
     Qgis,
@@ -40,6 +47,8 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QPointF, Qt
 from qgis.PyQt.QtGui import QColor
 
+from . import catalogues
+from .bridge import BridgeError, View
 from .resources import Resources
 
 COMMON = "&field=feature:string&field=code:string&field=priority:integer&field=viewing_group:integer" \
@@ -54,6 +63,17 @@ SHOWN = '("scale_minimum" IS NULL OR "scale_minimum" >= @map_scale)' \
 # the rotation of the map to it: that is taken off again for a symbol turned from up the screen.
 ANGLE = 'coalesce("rotation", 0) - if("north" = 1, 0, coalesce(@map_rotation, 0))'
 UNKNOWN = "#ff00ff"   # a colour or a symbol the catalogue has not
+# The layers, in the order they are drawn: kind, geometry, the fields of that kind, title.
+KINDS = (
+    ("area", "Polygon", "", "areas"),
+    ("line", "MultiLineString", "", "lines"),
+    ("point", "Point", "&field=rotation:double&field=north:integer", "points"),
+    ("text", "Point", "&field=text:string&field=size:double&field=colour:string"
+                      "&field=quadrant:integer&field=x:double&field=y:double&field=italic:integer", "texts"),
+)
+KIND = "opens100/vector"     # of a layer: which of KINDS it is
+# Of a group of the layer tree: what its layers are of.
+DATASET = "opens100/dataset"
 
 _CAPS = {"Butt": Qt.PenCapStyle.FlatCap, "Round": Qt.PenCapStyle.RoundCap, "Square": Qt.PenCapStyle.SquareCap}
 _JOINS = {"Miter": Qt.PenJoinStyle.MiterJoin, "Round": Qt.PenJoinStyle.RoundJoin, "Bevel": Qt.PenJoinStyle.BevelJoin}
@@ -329,19 +349,29 @@ class Builder:
 
     # Layers.
 
-    def layers(self):
-        """The layers that have rows, in the order they are drawn: areas, lines, points, texts."""
+    def layers(self, existing=None):
+        """The layers, in the order they are drawn: areas, lines, points, texts.
+
+        existing: {kind: layer} of layers made here before; those are filled again (their rows,
+        their symbols) and stay what they are in the project. A kind with no layer yet gets a
+        new one when it has rows.
+        """
         made = []
-        for kind, geometry, more, title in (
-                ("area", "Polygon", "", "areas"),
-                ("line", "MultiLineString", "", "lines"),
-                ("point", "Point", "&field=rotation:double&field=north:integer", "points"),
-                ("text", "Point", "&field=text:string&field=size:double&field=colour:string"
-                                  "&field=quadrant:integer&field=x:double&field=y:double&field=italic:integer", "texts")):
+        for kind, geometry, more, title in KINDS:
             rows = self._rows[kind]
-            if not rows:
-                continue
-            layer = QgsVectorLayer(geometry + "?crs=EPSG:4326" + COMMON + more, "%s %s" % (self.name, title), "memory")
+            source = geometry + "?crs=EPSG:4326" + COMMON + more
+            layer = (existing or {}).get(kind)
+            if layer is not None and not _usable(layer, source):
+                layer = None
+            if layer is None:
+                if not rows:
+                    continue
+                layer = QgsVectorLayer(source, "%s %s" % (self.name, title), "memory")
+                layer.setCustomProperty(KIND, kind)
+                if kind == "text":
+                    layer.setLabelsEnabled(True)
+            else:
+                layer.dataProvider().truncate()
             features = []
             for shape, values in rows:
                 feature = QgsFeature(layer.fields())
@@ -353,10 +383,9 @@ class Builder:
             if kind == "text":
                 layer.setRenderer(QgsNullSymbolRenderer())
                 layer.setLabeling(QgsVectorLayerSimpleLabeling(_labels()))
-                layer.setLabelsEnabled(True)
             else:
                 layer.setRenderer(self._renderer(kind))
-            layer.setCustomProperty("opens100/vector", kind)
+            layer.triggerRepaint()
             made.append(layer)
         return made
 
@@ -374,6 +403,12 @@ class Builder:
         renderer.setOrderBy(QgsFeatureRequest.OrderBy([QgsFeatureRequest.OrderByClause("priority", True)]))
         renderer.setOrderByEnabled(True)
         return renderer
+
+
+def _usable(layer, source):
+    """Whether a layer of the project is a memory layer with the fields of that source."""
+    return (isinstance(layer, QgsVectorLayer) and layer.isValid() and layer.providerType() == "memory"
+            and [field.name() for field in layer.fields()] == re.findall(r"field=(\w+):", source))
 
 
 def _scale(value):
@@ -447,16 +482,38 @@ def _labels():
     return settings
 
 
-def build(name, instructions, portrayal, palette="Day"):
+def build(name, instructions, portrayal, palette="Day", existing=None):
     """The vector layers of a dataset and what was not drawn ({kind: how many}).
 
     instructions: bridge.View.instructions(). portrayal: the portrayal catalogue (its
-    directory or portrayal_catalogue.xml). The layers are in the order they are drawn.
+    directory or portrayal_catalogue.xml). existing: {kind: layer} of layers made here before,
+    which are filled again. The layers are in the order they are drawn.
     """
     builder = Builder(name, Resources(portrayal, palette))
     for item in instructions:
         builder.add(item)
-    return builder.layers(), builder.skipped
+    return builder.layers(existing), builder.skipped
+
+
+def portray(dataset, catalogue, context=None):
+    """The drawing instructions of a dataset with context parameters. Raises BridgeError.
+
+    (instructions, parameters, refused): bridge.View.instructions(), every context parameter
+    of the catalogue with its value, and {name: why} of those of context the catalogue did not take.
+    """
+    refused = {}
+    view = View()
+    try:
+        view.add_catalogue(catalogue.features, catalogue.portrayal)
+        for name, value in sorted((context or {}).items()):
+            try:
+                view.set_context(name, value)
+            except BridgeError as error:
+                refused[name] = str(error)
+        view.add_dataset(dataset)
+        return view.instructions(dataset_name(dataset)), view.context(), refused
+    finally:
+        view.close()
 
 
 def dataset_name(path):
@@ -466,7 +523,7 @@ def dataset_name(path):
 
 def is_vector(layer):
     """Whether a layer of the project is one made here."""
-    return bool(layer.customProperty("opens100/vector"))
+    return bool(layer.customProperty(KIND))
 
 
 def set_display(layer, name, value):
@@ -474,6 +531,122 @@ def set_display(layer, name, value):
     if name == "mode" and value in LIMITS:
         QgsExpressionContextUtils.setLayerVariable(layer, LIMIT, LIMITS[value])
         layer.triggerRepaint()
-    elif name == "text" and layer.customProperty("opens100/vector") == "text":
+    elif name == "text" and layer.customProperty(KIND) == "text":
         layer.setLabelsEnabled(value in (True, "true"))
         layer.triggerRepaint()
+
+
+# The group of the layer tree the layers of a dataset are in.
+
+def remember(group, project, dataset=None, catalogue=None, palette=None, context=None):
+    """Keeps on a group what its layers are of; what is None stays as it was.
+
+    The project keeps the properties of a group. The dataset is kept as the project writes a
+    path too (beside the project, when it keeps its paths so): see saved_paths.
+    """
+    if dataset is not None:
+        group.setCustomProperty(DATASET, dataset)
+        group.setCustomProperty(DATASET + "Saved", project.writePath(dataset))
+    if catalogue is not None:
+        # As layer.S100Layer.writeXml: the catalogues of the plugin by product and version.
+        group.setCustomProperty("opens100/product", catalogue.product)
+        group.setCustomProperty("opens100/catalogueVersion", catalogue.version if catalogue.bundled else "")
+        group.setCustomProperty("opens100/featureCatalogue", "" if catalogue.bundled else catalogue.features)
+        group.setCustomProperty("opens100/portrayalCatalogue", "" if catalogue.bundled else catalogue.portrayal)
+    if palette is not None:
+        group.setCustomProperty("opens100/palette", palette)
+    if context is not None:
+        group.setCustomProperty("opens100/context", json.dumps(context, sort_keys=True))
+
+
+def saved_paths(project):
+    """The datasets of the groups as the project writes paths now (it has another file name)."""
+    for group in groups(project):
+        group.setCustomProperty(DATASET + "Saved", project.writePath(group.customProperty(DATASET)))
+
+
+def remembered(group, project):
+    """{"dataset", "catalogue" (catalogues.Catalogue or None), "palette", "context"} of a group, or None."""
+    dataset = group.customProperty(DATASET) or ""
+    if not dataset:
+        return None
+    # A project moved with its datasets: the path from where the project is now.
+    saved = group.customProperty(DATASET + "Saved") or ""
+    beside = project.readPath(saved) if saved else ""
+    if beside and os.path.isfile(beside):
+        dataset = beside
+    product = group.customProperty("opens100/product") or catalogues.product_of(dataset) or ""
+    version = group.customProperty("opens100/catalogueVersion") or ""
+    if version:
+        # A version the plugin no longer has: the one the dataset says, or the newest.
+        catalogue = catalogues.bundled(product, version) or catalogues.choose(dataset, product)
+    elif group.customProperty("opens100/portrayalCatalogue"):
+        catalogue = catalogues.Catalogue(group.customProperty("opens100/featureCatalogue") or "",
+                                         group.customProperty("opens100/portrayalCatalogue"), product, "", False)
+    else:
+        catalogue = None
+    try:
+        context = dict(json.loads(group.customProperty("opens100/context") or "{}"))
+    except ValueError:
+        context = {}
+    return {"dataset": dataset, "catalogue": catalogue, "context": context,
+            "palette": group.customProperty("opens100/palette") or "Day"}
+
+
+def groups(project):
+    """The groups of the layer tree of a project that are of a dataset."""
+    found = []
+
+    def look(node):
+        for child in node.children():
+            if hasattr(child, "findGroups"):   # a group
+                if child.customProperty(DATASET):
+                    found.append(child)
+                look(child)
+
+    look(project.layerTreeRoot())
+    return found
+
+
+def group_of(layer, project):
+    """The group of a dataset a layer is in, or None."""
+    node = project.layerTreeRoot().findLayer(layer.id()) if layer is not None else None
+    parent = node.parent() if node is not None else None
+    return parent if parent is not None and parent.customProperty(DATASET) else None
+
+
+def layers_of(group):
+    """{kind: layer} of the layers made here that are in a group."""
+    found = {}
+    for node in group.findLayers():
+        layer = node.layer()
+        if layer is not None and node.parent() is group and is_vector(layer):
+            found.setdefault(layer.customProperty(KIND), layer)
+    return found
+
+
+def draw(group, project, instructions):
+    """Fills the layers of a group from drawing instructions, in the palette of the group.
+
+    The layers there are stay what they are in the project (their place, whether they are shown,
+    the display mode); a kind with rows and no layer gets one. What was not drawn ({kind: how many}).
+    """
+    state = remembered(group, project)
+    before = layers_of(group)
+    name = os.path.splitext(os.path.basename(state["dataset"]))[0]
+    layers, skipped = build(name, instructions, state["catalogue"].portrayal, state["palette"], before)
+    # The first of a group is drawn over the others.
+    position = 0
+    limit = next((QgsExpressionContextUtils.layerScope(layer).variable(LIMIT) for layer in before.values()), None)
+    for layer in reversed(layers):
+        node = group.findLayer(layer.id())
+        if node is None:
+            if before and limit is not None:
+                QgsExpressionContextUtils.setLayerVariable(layer, LIMIT, limit)
+            project.addMapLayer(layer, False)
+            node = group.insertLayer(position, layer)
+        position = group.children().index(node) + 1
+    for kind, layer in before.items():
+        if layer not in layers:   # not a layer that could be filled: there is a new one in its place
+            project.removeMapLayer(layer.id())
+    return skipped

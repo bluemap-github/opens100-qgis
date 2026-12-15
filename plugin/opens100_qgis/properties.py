@@ -9,6 +9,7 @@ from qgis.PyQt.QtCore import QSize, Qt
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -53,6 +54,48 @@ SWITCHES = (
 
 def _is_switch(value):
     return value.lower() in ("true", "false")
+
+
+def context_editors(form, parameters):
+    """A row for each context parameter in a form: {name: (editor, value)}."""
+    editors = {}
+    for name in sorted(parameters):
+        value = parameters[name]
+        if _is_switch(value):
+            editor = QCheckBox()
+            editor.setChecked(value.lower() == "true")
+        else:
+            editor = QLineEdit(value)
+        editors[name] = (editor, value)
+        form.addRow(name, editor)
+    return editors
+
+
+def context_value(editor):
+    return ("true" if editor.isChecked() else "false") if isinstance(editor, QCheckBox) else editor.text().strip()
+
+
+class ContextDialog(QDialog):
+    """The context parameters of a portrayal catalogue, for a dataset drawn as vector layers."""
+
+    def __init__(self, title, parameters, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        group = QGroupBox("Context parameters of the portrayal catalogue")
+        self.context = context_editors(QFormLayout(group), parameters)
+        standard = QDialogButtonBox.StandardButton
+        buttons = QDialogButtonBox(standard.Ok | standard.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(group)
+        layout.addWidget(buttons)
+        self.resize(420, self.sizeHint().height())
+
+    def changed(self):
+        """{name: value} of the parameters that are not what they were."""
+        return {name: context_value(editor) for name, (editor, before) in self.context.items()
+                if context_value(editor) != before}
 
 
 def information(layer):
@@ -263,17 +306,8 @@ class S100LayerProperties(QgsOptionsDialogBase):
         form = self.context_form
         while form.rowCount():
             form.removeRow(0)
-        self.context = {}
         parameters = self.layer.context_parameters()
-        for name in sorted(parameters):
-            value = parameters[name]
-            if _is_switch(value):
-                editor = QCheckBox()
-                editor.setChecked(value.lower() == "true")
-            else:
-                editor = QLineEdit(value)
-            self.context[name] = (editor, value)
-            form.addRow(name, editor)
+        self.context = context_editors(form, parameters)
         if not parameters:
             form.addRow(QLabel("The portrayal catalogue of this layer has no context parameters."))
 
@@ -347,7 +381,7 @@ class S100LayerProperties(QgsOptionsDialogBase):
                     problems.append("%s: %s" % (name, error))
 
         for name, (editor, before) in list(self.context.items()):
-            value = ("true" if editor.isChecked() else "false") if isinstance(editor, QCheckBox) else editor.text().strip()
+            value = context_value(editor)
             if value != before:
                 try:
                     layer.set_context(name, value)

@@ -25,7 +25,7 @@ from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QToolButton, QTreeWid
 from qgis.utils import iface
 
 sys.path.insert(0, os.environ["QGIS_PLUGINPATH"])
-from opens100_qgis import catalogues  # noqa: E402
+from opens100_qgis import catalogues, vector  # noqa: E402
 
 ROOT = os.environ["OPENS100_GUI_ROOT"]
 DATASET = os.environ["OPENS100_GUI_DATASET"]
@@ -319,21 +319,138 @@ def run():
         canvas.setRotation(30)
         check("rotated map, as vectors", picture("9-vector-rotated") > 8)
         canvas.setRotation(0)
-        QgsProject.instance().removeMapLayers([made.id() for made in vectors])
-        tree.removeChildNode(group)
-        tree.findLayer(layer.id()).setItemVisibilityChecked(True)
-        settle()
+        canvas.refresh()
+
+        def sample():
+            """The pixels of the map, one of every 4 each way."""
+            settle()
+            image = canvas.grab().toImage()
+            return [image.pixel(x, y) for x in range(2, image.width(), 4) for y in range(2, image.height(), 4)]
+
+        def differing(one, other):
+            """How many of a hundred pixels of two pictures of the map are not the same."""
+            return 100.0 * sum(1 for a, b in zip(one, other) if a != b) / max(1, len(one))
+
+        def lightness():
+            """The mean lightness of the map where the chart is (the map beside it is white)."""
+            settle()
+            image = canvas.grab().toImage()
+            values = [image.pixelColor(x, y).lightness() for x in range(4, image.width(), 8)
+                      for y in range(4, image.height(), 8)]
+            values = [value for value in values if value < 255]
+            return sum(values) / max(1, len(values))
+
+        # The palette: the same layers, their symbols and rows in the colours of the night.
+        ids = sorted(made.id() for made in vectors)
+        day = sample()
+        day_lightness = lightness()
+        menu_action("OpenS100", "Palette", "Night").trigger()
+        picture("9-vector-night")
+        night = lightness()
+        check("night palette, as vectors: the picture is dark", night < 110 and night < day_lightness - 60,
+              "mean lightness %d, by day %d" % (night, day_lightness))
+        now = [node.layer() for node in group.findLayers()]
+        check("the layers are the same after another palette", sorted(made.id() for made in now) == ids, len(now))
+        check("the group keeps the palette", vector.remembered(group, QgsProject.instance())["palette"] == "Night")
+        menu_action("OpenS100", "Palette", "Day").trigger()
+        again = differing(day, sample())
+        check("day palette again: drawn as before", again < 1.0, "%.2f %% differ" % again)
+
+        # A context parameter, in the dialog of the menu: portrayed and drawn again.
+        check("menu OpenS100 > Context parameters of vector layers...",
+              menu_action("OpenS100", "Context parameters of vector layers...") is not None)
+        iface.setActiveLayer(vectors[0])
+        parameters = plugin.vector_context(group)
+        log("     context of the vector layers: %s" % ", ".join("%s=%s" % item for item in sorted(parameters.items())))
+        seen = []
+
+        def answer(values, accept=True):
+            def close():
+                dialog = QApplication.activeModalWidget()
+                seen.append(type(dialog).__name__)
+                if dialog is None:
+                    return
+                for name, value in values.items():
+                    editor = dialog.context[name][0]
+                    editor.setChecked(value == "true") if hasattr(editor, "isChecked") else editor.setText(value)
+                QApplication.processEvents()
+                dialog.grab().save(os.path.join(OUT, "9-vector-context-dialog.png"))
+                dialog.accept() if accept else dialog.reject()
+            QTimer.singleShot(1500, close)
+            menu_action("OpenS100", "Context parameters of vector layers...").trigger()
+
+        contour = "10" if float(parameters.get("SafetyContour") or 0) != 10 else "20"
+        areas = [made for made in vectors if made.customProperty("opens100/vector") == "area"]
+
+        def styles():
+            counts = {}
+            for row in areas[0].getFeatures():
+                counts[row["style"]] = counts.get(row["style"], 0) + 1
+            return counts
+
+        styles_before = styles()
+        answer({"SafetyContour": contour}, accept=False)
+        check("the dialog of the context parameters is shown", seen == ["ContextDialog"], seen)
+        check("the dialog cancelled: nothing is changed", differing(day, sample()) < 1.0
+              and not vector.remembered(group, QgsProject.instance())["context"])
+        answer({"SafetyContour": contour})
+        changed = differing(day, sample())
+        picture("9-vector-context")
+        check("safety contour %s: the picture is another" % contour, changed > 1.0, "%.2f %% differ" % changed)
+        check("safety contour %s: the rows are others" % contour, styles() != styles_before,
+              sorted(set(styles().items()) ^ set(styles_before.items()))[:8])
+        check("the group keeps the context parameter",
+              vector.remembered(group, QgsProject.instance())["context"] == {"SafetyContour": contour}
+              and plugin.vector_context(group).get("SafetyContour") == contour,
+              vector.remembered(group, QgsProject.instance())["context"])
+        check("the layers are the same after another context",
+              sorted(node.layer().id() for node in group.findLayers()) == ids)
+        check("a parameter the catalogue has not is refused",
+              not plugin.set_vector_context(group, {"NoSuchParameter": "1"})
+              and vector.remembered(group, QgsProject.instance())["context"] == {"SafetyContour": contour})
+        del messages[:]   # the warning of the refusal
+
+        # What the project is saved with: night, standard display, the safety contour.
+        menu_action("OpenS100", "Palette", "Night").trigger()
+        menu_action("OpenS100", "Display mode", "standard").trigger()
+        saved = sample()
+        picture("9-vector-saved")
+        rows = sorted((made.customProperty("opens100/vector"), made.featureCount()) for made in vectors)
 
     # A project: saved, closed, opened again.
     project = os.path.join(OUT, "project.qgz")
     check("the project is saved", QgsProject.instance().write(project))
     QgsProject.instance().clear()
     settle()
-    check("the project is empty", not plugin.layers())
+    check("the project is empty", not plugin.layers() and not vector.groups(QgsProject.instance()))
+    plugin._portrayed.clear()
     check("the project is read", QgsProject.instance().read(project))
     layers = plugin.layers()
     check("the layer came back", len(layers) == 1 and layers[0].isValid(), len(layers))
-    check("the map shows the chart again", picture("8-reopened") > 8)
+    if catalogues.product_of(DATASET) == "101":
+        found = vector.groups(QgsProject.instance())
+        check("the group of the vector layers came back", len(found) == 1, len(found))
+        back = [node.layer() for node in found[0].findLayers()] if found else []
+        check("the vector layers came back with their rows",
+              sorted((made.customProperty("opens100/vector"), made.featureCount()) for made in back) == rows,
+              [(made.name(), made.featureCount()) for made in back])
+        state = vector.remembered(found[0], QgsProject.instance()) if found else {}
+        check("the group came back with palette and context",
+              (state.get("palette"), state.get("context")) == ("Night", {"SafetyContour": contour}), state)
+        log("     dataset kept as %s" % found[0].customProperty("opens100/datasetSaved") if found else "")
+        colours = picture("8-reopened")
+        reopened = differing(saved, sample())
+        check("the vector layers are drawn as they were saved", reopened < 1.0, "%.2f %% differ" % reopened)
+        check("the map shows the chart again", colours > 8)
+        # The raster layer too.
+        QgsProject.instance().layerTreeRoot().findLayer(layers[0].id()).setItemVisibilityChecked(True)
+        for node in found[0].findLayers():
+            node.setItemVisibilityChecked(False)
+        check("the raster layer is drawn again", picture("8-reopened-raster") > 8)
+        menu_action("OpenS100", "Display mode", "all").trigger()
+        menu_action("OpenS100", "Palette", "Day").trigger()
+    else:
+        check("the map shows the chart again", picture("8-reopened") > 8)
 
     QgsProject.instance().clear()
     settle()

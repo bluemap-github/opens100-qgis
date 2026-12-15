@@ -111,9 +111,21 @@ with pictures made for them. The scale minimum of an instruction is kept, *Displ
 *Texts* of the menu are followed, and on a turned map a symbol stays upright or turns with
 north as its instruction says.
 
+What the layers are of is kept on their group of the layer tree (custom properties: the dataset,
+the catalogues, the palette, the context parameters that were changed), and the layers are
+filled again from it, staying the layers they are in the project:
+
+- *OpenS100 > Palette* writes the symbols and the rows in the colours of the palette;
+- *OpenS100 > Context parameters of vector layers...* (for the dataset of the layer chosen in
+  the layer tree) sets the safety contour and the other parameters of the portrayal catalogue:
+  OpenS100 portrays the dataset again;
+- a project keeps memory layers without their rows: when it is read, the dataset is portrayed
+  again with what the group says. The dataset must still be where it was (or beside the project
+  as it was, when the project keeps its paths so).
+
 Not in the vector mode yet: hatches, the full sectors of the lights (a length on the ground);
-the palettes other than Day, the context parameters; the layers in a project read again (they
-are memory layers). The four layers are drawn one over the other, so the
+another version of the catalogues for a dataset already added (*S-101 catalogue* of the menu
+is for the raster layers). The four layers are drawn one over the other, so the
 drawing priority orders the rows within a layer only. The coverages (S-102, S-104, S-111) have
 no drawing instructions and stay in the raster mode.
 
